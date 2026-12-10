@@ -41,7 +41,7 @@ jobs:
         run: cargo test --all --locked
 
       - name: web tests
-        run: node --test tests/web/
+        run: node --test tests/web/*.test.mjs
 
       - name: smoke
         run: make smoke

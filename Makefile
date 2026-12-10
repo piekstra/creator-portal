@@ -23,7 +23,7 @@ test:
 # The page's own logic (honesty rules, the model, addresses, chart gaps),
 # with Node's built-in test runner: no packages.
 web-test:
-	node --test tests/web/
+	node --test tests/web/*.test.mjs
 
 lint:
 	$(CARGO) clippy --all-targets --locked -- -D warnings
