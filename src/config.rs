@@ -88,14 +88,21 @@ pub struct Config {
     /// Replaces the built-in platform list when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<PlatformCfg>>,
+    /// Where each design's drawing is: path templates in which `{slug}`
+    /// stands for the design, tried in order. Read only, shown on the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub art: Vec<String>,
+    /// The same for each design's clock-face version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub art_face: Vec<String>,
 }
 
 pub const DEFAULT_PORT: u16 = 8765;
 pub const DEFAULT_POST_LIMIT: u32 = 200;
 
 /// The keys `config set` takes.
-pub const KEYS: &str =
-    "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, port, post_limit";
+pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
+                        port, post_limit, art, art_face";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -150,7 +157,23 @@ impl Config {
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), CliError> {
         let text = |v: &str| (!v.is_empty()).then(|| v.to_string());
+        let list = |v: &str| -> Result<Vec<String>, CliError> {
+            let items: Vec<String> = v
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect();
+            match items.iter().find(|t| !t.contains("{slug}")) {
+                Some(t) => Err(CliError::Usage(format!(
+                    "{key} templates name the design as {{slug}}; {t} does not"
+                ))),
+                None => Ok(items),
+            }
+        };
         match key {
+            "art" => self.art = list(value)?,
+            "art_face" => self.art_face = list(value)?,
             "plan_dir" => self.plan_dir = text(value),
             "watcher_log" => self.watcher_log = text(value),
             "watcher_state" => self.watcher_state = text(value),
@@ -235,6 +258,17 @@ mod tests {
         assert!(c.set("nope", "1").is_err());
         c.set("plan_dir", "").unwrap();
         assert_eq!(c.plan_dir, None);
+    }
+
+    #[test]
+    fn art_takes_templates_separated_by_commas() {
+        let mut c = Config::default();
+        c.set("art", "~/a/{slug}-art.gif, ~/b/{slug}/art/preview.gif")
+            .unwrap();
+        assert_eq!(c.art, ["~/a/{slug}-art.gif", "~/b/{slug}/art/preview.gif"]);
+        assert!(c.set("art_face", "~/a/fixed.gif").is_err());
+        c.set("art", "").unwrap();
+        assert!(c.art.is_empty());
     }
 
     #[test]

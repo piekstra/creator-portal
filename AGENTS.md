@@ -19,6 +19,7 @@ why it is built this way; read it first.
 | `src/inbox.rs` | The inbox, and replies exactly once |
 | `src/watcher.rs` | A community watcher's events log and state, read only |
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
+| `src/art.rs` | Finding a design's art through the configured path templates |
 | `src/schedule.rs` | The launchd job |
 | `web/` | The page: `app.js`, `charts.js`, `app.css`, `index.html`, embedded at build time |
 

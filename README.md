@@ -143,6 +143,10 @@ Any web page open in your browser can send requests to a port on
   serves.
 - **Changes.** A change is a `POST` of JSON carrying this page's own
   `Origin`. Cross-site fetches are refused.
+- **Art.** `/art/<art|face>/<slug>` serves a design's image without the
+  secret, since an `<img>` cannot send one. The slug must be lowercase
+  letters, digits and hyphens, the file must match a configured template
+  and be an image, and cross-site requests are refused like the rest.
 - **Content.** The page runs under a strict Content-Security-Policy:
   scripts and styles only from the portal itself, no inline script, no
   framing. Comment text, names and captions are other people's words. They
@@ -174,6 +178,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
+| `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them and nothing else reads them |
 
 A post is joined to its design by, in order:
 

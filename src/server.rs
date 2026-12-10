@@ -112,6 +112,22 @@ fn respond(req: Request, status: u16, content_type: &str, body: String) {
     let _ = req.respond(resp);
 }
 
+/// An image from the owner's own art folders. It may be kept for a while:
+/// a design's preview changes rarely, and the grid shows dozens.
+fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return refuse(req, 404, "not_found", "no such art");
+    };
+    let resp = Response::from_file(file)
+        .with_header(header("Content-Type", content_type))
+        .with_header(header("Content-Security-Policy", CSP))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Referrer-Policy", "no-referrer"))
+        .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
+        .with_header(header("Cache-Control", "private, max-age=300"));
+    let _ = req.respond(resp);
+}
+
 fn json_reply(req: Request, status: u16, v: &Value) {
     respond(
         req,
@@ -212,6 +228,17 @@ fn handle(state: &State, mut req: Request) {
             respond(req, 200, "text/javascript; charset=utf-8", CHARTS_JS.into())
         }
         (Method::Get, "/app.css") => respond(req, 200, "text/css; charset=utf-8", APP_CSS.into()),
+        (Method::Get, p) if p.starts_with("/art/") => {
+            let found = p
+                .strip_prefix("/art/")
+                .and_then(|rest| rest.split_once('/'))
+                .and_then(|(v, slug)| Some((crate::art::Variant::parse(v)?, slug)))
+                .and_then(|(v, slug)| crate::art::find(&config(state).ok()?, slug, v));
+            match found {
+                Some((path, ct)) => respond_file(req, &path, ct),
+                None => refuse(req, 404, "not_found", "no such art"),
+            }
+        }
         (Method::Get, p) if p.starts_with("/api/") => {
             let result = get_api(state, p, &q);
             match result {
@@ -321,6 +348,13 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
                 &to,
             )?)
             .unwrap()
+        }
+        "/api/art" => {
+            let content = views::content(&store, &views::records(&cfg, &store)?)?;
+            json!({"designs": crate::art::available(
+                &cfg,
+                content.designs.iter().map(|d| d.slug.as_str()),
+            )})
         }
         "/api/inbox" => {
             drop(store);
@@ -533,6 +567,24 @@ mod tests {
             ..req(&Method::Get, "/api/status", Some(local), None, Some(S))
         };
         assert_eq!(gate(&cross, 8765, S).map(|x| x.0), Some(403));
+    }
+
+    /// An `<img>` cannot send the secret, so art is served without it, but
+    /// only to this listener's own pages.
+    #[test]
+    fn art_needs_no_secret_but_stays_on_this_listener() {
+        let local = "127.0.0.1:8765";
+        assert_eq!(g(Method::Get, "/art/art/lake", local, None, None), None);
+        assert_eq!(
+            g(Method::Get, "/art/art/lake", "evil.example", None, None),
+            Some(421)
+        );
+        let cross = Incoming {
+            fetch_site: Some("cross-site"),
+            ..req(&Method::Get, "/art/art/lake", Some(local), None, None)
+        };
+        assert_eq!(gate(&cross, 8765, S).map(|x| x.0), Some(403));
+        assert_eq!(g(Method::Get, "/api/art", local, None, None), Some(403));
     }
 
     #[test]
