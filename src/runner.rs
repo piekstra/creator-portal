@@ -115,10 +115,22 @@ pub fn argv(
     a
 }
 
+/// How a run ended before its output is read as a profile document.
+pub enum Raw {
+    Exited {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut(Duration),
+    Missing(String),
+    CouldNotStart(String),
+}
+
 /// Run `program args`, waiting at most `timeout`. Stdin is closed, so a CLI
 /// that would prompt sees no terminal and refuses (exit 6) instead of
 /// waiting for an answer nobody gives.
-pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
+pub fn run_raw(program: &Path, args: &[String], timeout: Duration) -> Raw {
     let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -129,15 +141,9 @@ pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
     {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Outcome::Missing(program.display().to_string())
+            return Raw::Missing(program.display().to_string())
         }
-        Err(e) => {
-            return Outcome::Failed {
-                code: -1,
-                message: format!("could not start: {e}"),
-                remedy: None,
-            }
-        }
+        Err(e) => return Raw::CouldNotStart(e.to_string()),
     };
     let out = child.stdout.take().map(drain);
     let err = child.stderr.take().map(drain);
@@ -156,11 +162,36 @@ pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
     };
     let stdout = out.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err.and_then(|h| h.join().ok()).unwrap_or_default();
-    let Some(status) = status else {
-        return Outcome::TimedOut(timeout);
+    match status {
+        Some(s) => Raw::Exited {
+            code: s.code(),
+            stdout,
+            stderr,
+        },
+        None => Raw::TimedOut(timeout),
+    }
+}
+
+/// Run `program args` (see [`run_raw`]) and read its one JSON document.
+pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
+    let (code, stdout, stderr) = match run_raw(program, args, timeout) {
+        Raw::Exited {
+            code,
+            stdout,
+            stderr,
+        } => (code, stdout, stderr),
+        Raw::TimedOut(d) => return Outcome::TimedOut(d),
+        Raw::Missing(p) => return Outcome::Missing(p),
+        Raw::CouldNotStart(e) => {
+            return Outcome::Failed {
+                code: -1,
+                message: format!("could not start: {e}"),
+                remedy: None,
+            }
+        }
     };
     let doc: Option<Value> = serde_json::from_str(stdout.trim()).ok();
-    match status.code() {
+    match code {
         Some(0) => match doc {
             Some(v) => Outcome::Ok(v),
             None => Outcome::BadOutput(first_line(&stdout)),

@@ -6,6 +6,11 @@ calendar in the shape pixoo-studio's plan tool writes, and a publish ledger.
 Every name, id, title and time is a dummy (`Commenter A`, ids `9000NN` and
 `1000000NN`, `group1/M00/00/00/dummyN`); none was captured from an account.
 
+`playlists/` holds an invented plan playlists file, a library file and a
+flow document, with `pixoo.sh` (the account's lists and tunes) and
+`flow.sh` (the plan tool) standing in for the real tools; both log their
+calls beside them.
+
 `fake-social/` is a stand-in `social/v1` command-line tool for the inbox
 tests: `cli.sh` answers `info`, `comments list` and `comments reply` from
 the JSON beside it, and keeps its state (whether our reply is in the

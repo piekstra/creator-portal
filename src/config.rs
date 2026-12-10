@@ -95,6 +95,22 @@ pub struct Config {
     /// The same for each design's clock-face version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub art_face: Vec<String>,
+    /// The plan's playlists file (`pixoo-playlists/v1`): playlists and
+    /// custom pages, each naming posts by gallery id or title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlists: Option<String>,
+    /// The design library's playlists (`pixoo-design-playlists/v1`), for
+    /// each playlist's soundtrack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_library: Option<String>,
+    /// The plan tool that measures each cut (`<program>, <args>…`, given
+    /// `flow --json`), run only by `playlists refresh`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_tool: Vec<String>,
+    /// The Pixoo tool, for the account's playlists (with its sign-in, only
+    /// when asked at the screen) and design tunes (offline). Default `pixoo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixoo: Option<String>,
 }
 
 pub const DEFAULT_PORT: u16 = 8765;
@@ -102,7 +118,7 @@ pub const DEFAULT_POST_LIMIT: u32 = 200;
 
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
-                        port, post_limit, art, art_face";
+                        port, post_limit, art, art_face, playlists, playlist_library, flow_tool, pixoo";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -175,6 +191,17 @@ impl Config {
             "art" => self.art = list(value)?,
             "art_face" => self.art_face = list(value)?,
             "plan_dir" => self.plan_dir = text(value),
+            "playlists" => self.playlists = text(value),
+            "playlist_library" => self.playlist_library = text(value),
+            "pixoo" => self.pixoo = text(value),
+            "flow_tool" => {
+                self.flow_tool = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
             "watcher_log" => self.watcher_log = text(value),
             "watcher_state" => self.watcher_state = text(value),
             "watcher_stats" => self.watcher_stats = text(value),

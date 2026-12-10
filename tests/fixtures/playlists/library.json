@@ -1,0 +1,12 @@
+{
+  "schema": "pixoo-design-playlists/v1",
+  "playlists": [
+    {
+      "id": "dummy-evenings",
+      "title": "Example Evenings",
+      "description": "Invented.",
+      "soundtrack": "soundtrack-example-evenings",
+      "designs": ["example-lantern-art"]
+    }
+  ]
+}

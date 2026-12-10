@@ -301,6 +301,15 @@ pub struct Content {
     pub warnings: Vec<String>,
 }
 
+/// Every post with its join, and for an unjoined post the design its
+/// title suggests: the content view's posts, flat.
+pub fn content_posts(store: &Store, rec: &Records) -> Result<Vec<PostRow>, CliError> {
+    let c = content(store, rec)?;
+    let mut out: Vec<PostRow> = c.designs.into_iter().flat_map(|d| d.posts).collect();
+    out.extend(c.unjoined);
+    Ok(out)
+}
+
 pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
     let posts = posts(store, rec)?;
     let mut designs: BTreeMap<String, Design> = BTreeMap::new();

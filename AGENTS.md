@@ -20,6 +20,7 @@ why it is built this way; read it first.
 | `src/watcher.rs` | A community watcher's events log and state, read only |
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
 | `src/art.rs` | Finding a design's art through the configured path templates |
+| `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
 | `src/schedule.rs` | The launchd job |
 | `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
 
@@ -64,6 +65,8 @@ installed) and an offline smoke run.
   `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
   `tests/web/` tests the page's own logic with Node's test runner
   (`make web-test`), no packages.
+  `tests/playlists.rs` drives `playlists` with stand-in Pixoo and plan
+  tools that log every call.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).
