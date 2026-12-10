@@ -1,0 +1,77 @@
+// The page's addresses, the same in every skin, so switching skins keeps
+// your place and a link copied from one opens in another.
+//
+//   #/content                    the designs and their posts
+//   #/design/<slug>              one design
+//   #/post/<platform>/<id>       one post
+//   #/calendar[/<yyyy-mm-dd>]    the plan, around a day
+//   #/reception[/<days>]         how the work was received, over 7, 30 or 90 days
+//   #/inbox                      unanswered comments (reads every platform)
+
+export const VIEWS = ["content", "calendar", "reception", "inbox"];
+export const RANGES = [7, 30, 90];
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export function parse(hash = location.hash) {
+  const parts = hash
+    .replace(/^#\/?/, "")
+    .split("/")
+    .filter(Boolean)
+    .map((x) => {
+      try {
+        return decodeURIComponent(x);
+      } catch {
+        return x;
+      }
+    });
+  const [view, a, b] = parts;
+  switch (view) {
+    case "design":
+      return a ? { view: "design", slug: a } : { view: "content" };
+    case "post":
+      return a && b ? { view: "post", platform: a, id: b } : { view: "content" };
+    case "calendar":
+      return { view: "calendar", date: DAY.test(a || "") ? a : null };
+    case "reception": {
+      const days = Number(a);
+      return { view: "reception", days: RANGES.includes(days) ? days : 30 };
+    }
+    case "inbox":
+      return { view: "inbox" };
+    default:
+      return { view: "content" };
+  }
+}
+
+export function href(r) {
+  const e = encodeURIComponent;
+  switch (r.view) {
+    case "design":
+      return `#/design/${e(r.slug)}`;
+    case "post":
+      return `#/post/${e(r.platform)}/${e(r.id)}`;
+    case "calendar":
+      return r.date ? `#/calendar/${r.date}` : "#/calendar";
+    case "reception":
+      return r.days && r.days !== 30 ? `#/reception/${r.days}` : "#/reception";
+    case "inbox":
+      return "#/inbox";
+    default:
+      return "#/content";
+  }
+}
+
+/** The tab a route belongs to: a design or post lives under Content. */
+export const tabOf = (r) => (r.view === "design" || r.view === "post" ? "content" : r.view);
+
+export function go(r, { replace = false } = {}) {
+  const to = typeof r === "string" ? r : href(r);
+  if (replace) history.replaceState(null, "", to);
+  else if (location.hash !== to) {
+    location.hash = to; // the browser fires hashchange itself
+    return;
+  }
+  // replaceState fires nothing, and the same address fires nothing: render once.
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}

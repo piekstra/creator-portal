@@ -1,0 +1,10 @@
+# An invented calendar whose platform starts are mistyped: one is not a day
+# of the calendar, one is a number. Neither may become a start.
+schema: pixoo-studio-calendar/v1
+timezone: America/New_York
+platforms:
+  divoom: {start: 2026-11-16}
+  youtube: {start: 2027-13-40}
+  tiktok: {start: 7}
+  threads: {}
+entries: []

@@ -59,8 +59,13 @@ pub struct Entry {
 pub struct Calendar {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// The day the plan starts posting on each platform (YYYY-MM-DD).
+    pub starts: BTreeMap<String, String>,
     pub series: BTreeMap<String, SeriesInfo>,
     pub entries: Vec<Entry>,
+    /// What in the file could not be read, said beside the views.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Calendar {
@@ -131,6 +136,29 @@ pub fn parse_calendar(text: &str, platforms: &[String]) -> Result<Calendar, Stri
             },
         );
     }
+    let mut starts = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (name, p) in root
+        .get("platforms")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let Some(start) = p.get("start") else {
+            continue;
+        };
+        match start
+            .as_str()
+            .and_then(|d| d.parse::<jiff::civil::Date>().ok())
+        {
+            Some(d) => {
+                starts.insert(name.clone(), d.to_string());
+            }
+            None => warnings.push(format!(
+                "calendar: platforms.{name}.start is not a date (YYYY-MM-DD): {start}"
+            )),
+        }
+    }
     let mut entries = Vec::new();
     for e in root
         .get("entries")
@@ -178,8 +206,10 @@ pub fn parse_calendar(text: &str, platforms: &[String]) -> Result<Calendar, Stri
     }
     Ok(Calendar {
         timezone,
+        starts,
         series,
         entries,
+        warnings,
     })
 }
 
@@ -406,10 +436,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mistyped_start_is_said_and_never_used() {
+        let c = parse_calendar(&fixture("calendar-bad-start.yaml"), &platforms()).unwrap();
+        assert_eq!(c.starts.keys().collect::<Vec<_>>(), ["divoom"]);
+        assert_eq!(c.warnings.len(), 2, "{:?}", c.warnings);
+        assert!(c
+            .warnings
+            .iter()
+            .any(|w| w.contains("platforms.youtube.start")));
+        assert!(c
+            .warnings
+            .iter()
+            .any(|w| w.contains("platforms.tiktok.start")));
+    }
+
+    #[test]
     fn the_calendar_reads_entries_series_and_slots_in_its_time_zone() {
         let c = parse_calendar(&fixture("calendar.yaml"), &platforms()).unwrap();
         assert_eq!(c.timezone.as_deref(), Some("America/New_York"));
         assert_eq!(c.series_title("example-evenings"), "Example Evenings");
+        assert_eq!(c.starts["divoom"], "2026-11-16");
+        assert_eq!(c.starts["youtube"], "2027-01-09");
+        assert!(c.warnings.is_empty());
         assert_eq!(c.entries.len(), 2);
         let e = &c.entries[0];
         assert_eq!(

@@ -172,6 +172,7 @@ pub fn records(cfg: &Config, store: &Store) -> Result<Records, CliError> {
         }),
         None => Calendar::default(),
     };
+    warnings.extend(calendar.warnings.iter().cloned());
     let mut ledger = Vec::new();
     for l in &cfg.ledgers {
         match plan::load_ledger(l) {
@@ -293,6 +294,9 @@ pub struct Content {
     pub designs: Vec<Design>,
     /// Posts no record joins to a design.
     pub unjoined: Vec<PostRow>,
+    /// The day the plan starts posting on each platform, so a platform with
+    /// nothing yet can say when it begins.
+    pub starts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -353,6 +357,7 @@ pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
     Ok(Content {
         designs,
         unjoined,
+        starts: rec.calendar.starts.clone(),
         warnings: rec.warnings.clone(),
     })
 }
@@ -494,6 +499,86 @@ pub fn history(
             },
         })
         .collect())
+}
+
+/// Every post's views, likes and comments at each hour of the last `days`
+/// days (1-30), from one query: the page's sparklines. An hour without a
+/// reading is null, never the previous value carried over.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sparks {
+    pub hours: Vec<String>,
+    /// Keyed `platform:post`, then by measure, aligned to `hours`.
+    pub posts: BTreeMap<String, BTreeMap<&'static str, Vec<Option<u64>>>>,
+}
+
+pub fn sparks(store: &Store, days: i64) -> Result<Sparks, CliError> {
+    sparks_at(store, days, Timestamp::now())
+}
+
+fn sparks_at(store: &Store, days: i64, now: Timestamp) -> Result<Sparks, CliError> {
+    let since_t = now
+        .checked_sub((days.clamp(1, 30) * 24).hours())
+        .unwrap_or(now);
+    let since = hour_of(since_t);
+    let first: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT MIN(hour) FROM counts WHERE hour >= ?1",
+            params![since],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    let Some(first) = first else {
+        return Ok(Sparks {
+            hours: Vec::new(),
+            posts: BTreeMap::new(),
+        });
+    };
+    let hours = hours_between(&first, &hour_of(now));
+    let index: HashMap<&str, usize> = hours
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.as_str(), i))
+        .collect();
+    let mut st = store
+        .conn
+        .prepare(
+            "SELECT platform, post_id, hour, views, likes, comments FROM counts WHERE hour >= ?1",
+        )
+        .map_err(sql)?;
+    let rows = st
+        .query_map(params![first], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                [
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ],
+            ))
+        })
+        .map_err(sql)?;
+    let mut posts: BTreeMap<String, BTreeMap<&'static str, Vec<Option<u64>>>> = BTreeMap::new();
+    for row in rows {
+        let (platform, post, hour, values) = row.map_err(sql)?;
+        let Some(&i) = index.get(hour.as_str()) else {
+            continue;
+        };
+        let entry = posts
+            .entry(format!("{platform}:{post}"))
+            .or_insert_with(|| {
+                ["views", "likes", "comments"]
+                    .into_iter()
+                    .map(|m| (m, vec![None; hours.len()]))
+                    .collect()
+            });
+        for (m, v) in ["views", "likes", "comments"].into_iter().zip(values) {
+            entry.get_mut(m).expect("every measure")[i] = v.map(|x| x as u64);
+        }
+    }
+    Ok(Sparks { hours, posts })
 }
 
 /// Every hour from `from` to `to`, both included, as the store keys them.
@@ -749,6 +834,11 @@ pub fn median(mut v: Vec<u64>) -> Option<f64> {
 pub struct SlotView {
     pub platform: String,
     pub planned_local: String,
+    /// The local day this slot falls on (YYYY-MM-DD), which can be weeks
+    /// from its entry's date: its planned day, or for a slot planned only as
+    /// "posted before …", the day its post went out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -792,6 +882,16 @@ pub struct CalendarView {
     pub warnings: Vec<String>,
 }
 
+fn slot_day(planned_local: &str, post: Option<&PostRow>, tz: &TimeZone) -> Option<String> {
+    if let Some(d) = planned_local.get(..10) {
+        if d.parse::<jiff::civil::Date>().is_ok() {
+            return Some(d.to_string());
+        }
+    }
+    let at: Timestamp = post?.published_at.as_deref()?.parse().ok()?;
+    Some(at.to_zoned(tz.clone()).date().to_string())
+}
+
 pub fn calendar(
     store: &Store,
     rec: &Records,
@@ -800,14 +900,11 @@ pub fn calendar(
 ) -> Result<CalendarView, CliError> {
     let posts = posts(store, rec)?;
     let now = Timestamp::now();
+    let tz = rec.calendar.tz();
+    let in_range = |d: &str| d >= from && d <= to;
     let mut entries = Vec::new();
-    for e in rec
-        .calendar
-        .entries
-        .iter()
-        .filter(|e| e.date.as_str() >= from && e.date.as_str() <= to)
-    {
-        let slots = e
+    for e in &rec.calendar.entries {
+        let slots: Vec<SlotView> = e
             .slots
             .iter()
             .map(|s| {
@@ -855,6 +952,7 @@ pub fn calendar(
                 SlotView {
                     platform: s.platform.clone(),
                     planned_local: s.planned_local.clone(),
+                    day: slot_day(&s.planned_local, post.as_ref(), &tz),
                     planned_at: s.planned_at.clone(),
                     caption: s.caption.clone(),
                     state,
@@ -864,6 +962,10 @@ pub fn calendar(
                 }
             })
             .collect();
+        // An entry belongs to a range when its date or any of its slots does.
+        if !in_range(&e.date) && !slots.iter().any(|s| s.day.as_deref().is_some_and(in_range)) {
+            continue;
+        }
         entries.push(EntryView {
             date: e.date.clone(),
             design: e.design.clone(),
@@ -1122,6 +1224,19 @@ mod tests {
     }
 
     #[test]
+    fn sparks_keep_the_gap_and_carry_nothing_over() {
+        let (_d, store, _) = setup();
+        let now: Timestamp = "2026-12-10T09:30:00Z".parse().unwrap();
+        let s = sparks_at(&store, 30, now).unwrap();
+        let views = &s.posts["divoom:900002"]["views"];
+        let shown: Vec<Option<u64>> = views.iter().copied().filter(|v| v.is_some()).collect();
+        assert_eq!(shown, [Some(100), Some(130)]);
+        let first = views.iter().position(Option::is_some).unwrap();
+        assert_eq!(views[first + 1], None, "the failed hour stays empty");
+        assert_eq!(views.len(), s.hours.len());
+    }
+
+    #[test]
     fn the_calendar_shows_what_went_out_against_the_plan() {
         let (_d, store, rec) = setup();
         let v = calendar(&store, &rec, "2026-11-01", "2026-12-31").unwrap();
@@ -1144,6 +1259,37 @@ mod tests {
             .find(|e| e.design == "example-lantern")
             .unwrap();
         assert_eq!(lantern.slots[0].state, "planned");
+        assert_eq!(divoom.day.as_deref(), Some("2026-11-20"));
+    }
+
+    #[test]
+    fn a_range_holds_every_entry_with_a_slot_in_it() {
+        let (_d, store, rec) = setup();
+        // Snowy Harbour is dated in November; its YouTube slot is in January.
+        let jan = calendar(&store, &rec, "2027-01-01", "2027-01-31").unwrap();
+        let harbour = jan
+            .entries
+            .iter()
+            .find(|e| e.design == "snowy-harbour")
+            .expect("an entry with a slot in the range");
+        let yt = harbour
+            .slots
+            .iter()
+            .find(|s| s.platform == "youtube")
+            .unwrap();
+        assert_eq!(yt.day.as_deref(), Some("2027-01-10"));
+        let feb = calendar(&store, &rec, "2027-02-01", "2027-02-28").unwrap();
+        assert!(feb.entries.is_empty());
+        let posted = slot_day(
+            "posted before 2026-12-21",
+            harbour.slots[0].post.as_ref(),
+            &TimeZone::get("America/New_York").unwrap(),
+        );
+        assert_eq!(
+            posted.as_deref(),
+            Some("2026-11-20"),
+            "the day its post went out"
+        );
     }
 
     #[test]

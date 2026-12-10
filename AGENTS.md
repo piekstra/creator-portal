@@ -21,7 +21,7 @@ why it is built this way; read it first.
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
 | `src/art.rs` | Finding a design's art through the configured path templates |
 | `src/schedule.rs` | The launchd job |
-| `web/` | The page: `app.js`, `charts.js`, `app.css`, `index.html`, embedded at build time |
+| `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
 
 ## Rules that hold everywhere
 
@@ -57,10 +57,13 @@ why it is built this way; read it first.
 ## Tests
 
 `make verify` must pass. It runs `cargo fmt --check`, `clippy -D warnings`,
-the tests and an offline smoke run.
+the Rust tests, the web tests (Node's test runner, so Node must be
+installed) and an offline smoke run.
 
 - Unit tests sit beside the code. `tests/cli_surface.rs` drives the binary.
   `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
+  `tests/web/` tests the page's own logic with Node's test runner
+  (`make web-test`), no packages.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).
@@ -69,6 +72,9 @@ the tests and an offline smoke run.
 - Every fixture is invented: `Commenter A`, `Example Studio`, ids
   `9000NN`, `1000000NN` or `dummy…`, hosts `.invalid` or `.example`.
   `fixtures_are_invented` checks this.
+- A skin imports `core/` and nothing from another skin. Anything two skins
+  need (a number's honesty rules, a reply, a link, a chart) belongs in
+  `core/`, so it behaves the same in every look.
 - Charts and the page: run `serve` against a throwaway store
   (`CREATOR_PORTAL_DATA`, `CREATOR_PORTAL_CONFIG`) and look at the page in
   light and dark before calling a change to `web/` done. Screenshots of a

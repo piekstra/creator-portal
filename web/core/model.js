@@ -1,0 +1,124 @@
+// One reading of the portal's documents, shaped for the views. Every skin
+// reads the same model, so a number means the same thing in each.
+
+import { METRICS, PLATFORMS, isNum, isoDate, now } from "./format.js";
+
+export const postKey = (p) => `${p.platform}:${p.id ?? p.post_id}`;
+
+/** The total of one count over posts: null when no post reports it, never 0. */
+export function sum(posts, metric) {
+  let total = null;
+  for (const p of posts) {
+    const v = p.counts?.[metric];
+    if (isNum(v)) total = (total ?? 0) + v;
+  }
+  return total;
+}
+
+/** Every count summed: {views, likes, ...}, each null when unreported. */
+export const sums = (posts) => Object.fromEntries(METRICS.map((m) => [m, sum(posts, m)]));
+
+/** The oldest reading among posts: a total is only as current as its oldest part. */
+export function oldest(posts) {
+  let o = null;
+  for (const p of posts) if (p.as_of && (!o || p.as_of < o)) o = p.as_of;
+  return o;
+}
+
+/** The newest stored value of a line and its index, or null. */
+export function latest(values) {
+  for (let i = (values?.length ?? 0) - 1; i >= 0; i--) if (isNum(values[i])) return { value: values[i], index: i };
+  return null;
+}
+
+/** The first stored value of a line and its index, or null. */
+export function earliest(values) {
+  for (let i = 0; i < (values?.length ?? 0); i++) if (isNum(values[i])) return { value: values[i], index: i };
+  return null;
+}
+
+/**
+ * What a reception document says about where its history begins: the first
+ * stored hour when the store starts inside the range, the range's start when
+ * the store reaches back past it, or that nothing is stored.
+ */
+export function historyNote(rec) {
+  const lines = [...Object.values(rec?.platform_totals || {}).flat(), ...(rec?.followers || [])];
+  if (!lines.some((l) => (l.values || []).some(isNum))) return "No history stored yet.";
+  const at = (iso) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return rec.history_starts ? `History starts ${at(rec.history_starts)}; nothing is stored before it.` : `From ${at(rec.since)}.`;
+}
+
+/** The hours in a line that hold no stored value. */
+export const missingHours = (values) => (values || []).filter((v) => !isNum(v)).length;
+
+/** A reception line for one platform and count, or null. */
+export const lineFor = (rec, metric, platform) => (rec?.platform_totals?.[metric] || []).find((l) => l.key === platform) || null;
+export const followersFor = (rec, platform) => (rec?.followers || []).find((l) => l.key === platform) || null;
+
+/** Today's date (yyyy-mm-dd) in a time zone. */
+export const localDate = (iso, timeZone) => new Date(iso).toLocaleDateString("en-CA", { timeZone });
+
+export function model({ status, content, art }) {
+  const designs = content.designs || [];
+  const unjoined = content.unjoined || [];
+  const bySlug = new Map(designs.map((d) => [d.slug, d]));
+  const posts = [];
+  for (const d of designs) for (const p of d.posts) posts.push({ ...p, designTitle: d.title });
+  for (const p of unjoined) posts.push({ ...p, design: null, designTitle: null });
+  const byKey = new Map(posts.map((p) => [postKey(p), p]));
+  const artMap = art?.designs || {};
+  const states = new Map((status.platforms || []).map((p) => [p.platform, p]));
+  const seriesTitles = new Map();
+  for (const d of designs) if (d.series && d.series_title) seriesTitles.set(d.series, d.series_title);
+
+  const m = {
+    status,
+    writes: !!status.writes,
+    platforms: PLATFORMS.map((p) => states.get(p) || { platform: p, state: "never", detail: null }),
+    stateOf: (p) => states.get(p) || { platform: p, state: "never", detail: null },
+    /** The day the plan starts posting on a platform (YYYY-MM-DD), or null. */
+    startOf: (p) => content.starts?.[p] || null,
+    designs,
+    design: (slug) => bySlug.get(slug) || null,
+    titleOf: (slug) => bySlug.get(slug)?.title || slug,
+    seriesTitle: (series) => seriesTitles.get(series) || null,
+    posts,
+    post: (platform, id) => byKey.get(`${platform}:${id}`) || null,
+    postsOf: (slug) => bySlug.get(slug)?.posts || [],
+    unjoined,
+    /** Unjoined posts whose title names a design: the page offers to link them. */
+    suggested: unjoined.filter((p) => p.suggested && bySlug.has(p.suggested)),
+    /** The variants of a design that have art: ["art"], ["art", "face"], or []. */
+    artOf: (slug) => artMap[slug] || [],
+    hasArt: (slug, variant = "art") => (artMap[slug] || []).includes(variant),
+    /** Designs with at least one post, newest post first. */
+    live: designs
+      .filter((d) => d.posts.length)
+      .sort((a, b) => newest(b.posts).localeCompare(newest(a.posts))),
+  };
+
+  /**
+   * The art to show for a post: its design's, in the variant it was posted
+   * as when there is one, or a suggested design's, marked as a suggestion.
+   */
+  m.postArt = (p) => {
+    const slug = p.design || p.suggested;
+    if (!slug) return null;
+    const variants = m.artOf(slug);
+    const want = p.variant === "face" && variants.includes("face") ? "face" : "art";
+    const variant = variants.includes(want) ? want : variants[0];
+    return { slug, variant: variant || null, suggested: !p.design };
+  };
+
+  /** Platforms with at least one post. */
+  m.active = PLATFORMS.filter((pl) => posts.some((p) => p.platform === pl));
+  /** A platform with no post yet whose plan starts after today: what it says instead of counts. */
+  m.upcoming = (pl) => {
+    const start = m.startOf(pl);
+    return !m.active.includes(pl) && start && start > isoDate(new Date(now())) ? start : null;
+  };
+  return m;
+}
+
+const newest = (posts) => posts.reduce((a, p) => (p.published_at && p.published_at > a ? p.published_at : a), "");

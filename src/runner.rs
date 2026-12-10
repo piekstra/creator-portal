@@ -376,8 +376,12 @@ mod tests {
             .unwrap()
             .is_some());
         drop(held);
-        assert!(PlatformLock::acquire(d.path(), "divoom", Duration::ZERO)
-            .unwrap()
-            .is_some());
+        // A child another test forks at this moment can hold a copy of the
+        // descriptor until it execs, so the lock may outlive the drop briefly.
+        assert!(
+            PlatformLock::acquire(d.path(), "divoom", Duration::from_secs(5))
+                .unwrap()
+                .is_some()
+        );
     }
 }

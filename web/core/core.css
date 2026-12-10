@@ -1,0 +1,189 @@
+/* The pieces every skin shares (charts, tables, dialogs, the reply composer,
+   states and switches), drawn from variables each skin sets for light and
+   dark. The defaults here sit at zero specificity, so a skin's :root wins.
+   Platform colours are the validated dataviz steps, light and dark chosen
+   separately; they mark data and identity, never text. */
+
+:where(:root) {
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --text: #191919;
+  --text-2: #5f5f5f;
+  --text-3: #767676;
+  --line: rgba(0, 0, 0, .10);
+  --grid: #ececec;
+  --axis: #c2c2c2;
+  --accent: #257de0;
+  --on-accent: #ffffff;
+  --focus: var(--accent);
+  --good: #0aac23; --good-text: #006c10;
+  --warning: #fbb315; --warning-text: #7d5300;
+  --serious: #f18a59; --serious-text: #a2400f;
+  --critical: #dc3c3d; --critical-text: #b3261e;
+  --neutral: #9a948c;
+  --divoom: #257de0; --instagram: #f47230; --facebook: #00b894;
+  --threads: #f2a600; --tiktok: #ee7fac; --youtube: #008a17;
+  --gap-fill: rgba(127, 127, 127, .10);
+  --cp-radius: 8px;
+  --cp-shadow: 0 12px 32px rgba(16, 16, 20, .16), 0 2px 6px rgba(16, 16, 20, .08);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
+:where(:root[data-theme="dark"]) {
+  --surface: #17171a;
+  --surface-2: #1f1f23;
+  --text: #ececec;
+  --text-2: #a8a8a8;
+  --text-3: #8c8c8c;
+  --line: rgba(255, 255, 255, .10);
+  --grid: #2a2a2e;
+  --axis: #4a4a50;
+  --accent: #338ced;
+  --good: #0aac23; --good-text: #4fd36a;
+  --warning: #fbb315; --warning-text: #f6c34a;
+  --serious: #f18a59; --serious-text: #f6a37d;
+  --critical: #e66767; --critical-text: #f08a8a;
+  --divoom: #338ced; --instagram: #e76624; --facebook: #00a888;
+  --threads: #d28e05; --tiktok: #e24d8b; --youtube: #0aac23;
+  --gap-fill: rgba(255, 255, 255, .06);
+  --cp-shadow: 0 16px 40px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
+}
+
+/* Nothing shows until a skin has mounted; the page is never half-styled. */
+#app:empty { min-height: 100vh; }
+
+.cp-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.cp-muted { color: var(--text-2); }
+.cp-small { font-size: .86em; }
+.cp-warn { color: var(--warning-text); }
+.cp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.icon { flex: none; vertical-align: -3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- numbers, states, platforms ---- */
+.cp-num { font-variant-numeric: tabular-nums; }
+.cp-unreported { color: var(--text-3); cursor: help; }
+.cp-read { color: var(--text-2); font-size: .86em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cp-read.cp-stale { color: var(--warning-text); }
+.cp-read.cp-stale::before { content: "⚠ "; }
+.cp-platform { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.cp-pdot { width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--neutral)); flex: none; }
+.cp-pdot.cp-hollow { background: transparent; box-shadow: inset 0 0 0 1.5px var(--c, var(--neutral)); }
+.cp-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text); }
+.cp-state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--neutral); flex: none; }
+.cp-tone-good .cp-state-dot { background: var(--good); }
+.cp-tone-warning .cp-state-dot { background: var(--warning); }
+.cp-tone-serious .cp-state-dot { background: var(--serious); }
+.cp-tone-critical .cp-state-dot { background: var(--critical); }
+.cp-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; margin: 0; }
+.cp-count dt { color: var(--text-2); font-size: .8em; }
+.cp-count dd { margin: 0; font-size: 1.25em; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---- art: pixels stay square ---- */
+.cp-art { display: block; position: relative; overflow: hidden; background: #0c0b0a; aspect-ratio: 1; }
+.cp-art img, .cp-art canvas { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.cp-art-none { display: grid; place-items: center; background: var(--surface-2); color: var(--text-3); }
+.cp-art-label { font-size: .78em; padding: 8px; text-align: center; }
+
+/* ---- switches ---- */
+.cp-skins { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); }
+.cp-skins-label { font-size: .78em; color: var(--text-2); padding: 0 6px 0 8px; }
+.cp-skins button, .cp-seg button {
+  font: inherit; font-size: .84em; border: 0; background: transparent; color: var(--text-2);
+  padding: 4px 10px; border-radius: 999px; cursor: pointer;
+}
+.cp-skins button[aria-pressed="true"], .cp-seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.cp-theme, .cp-icon-btn {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; padding: 0;
+}
+.cp-refresh { display: inline-flex; align-items: center; gap: 6px; }
+.cp-refresh.cp-busy .icon { animation: cp-spin 1s linear infinite; }
+@keyframes cp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cp-refresh.cp-busy .icon { animation: none; } }
+
+/* ---- buttons and fields used by shared pieces ---- */
+.cp-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.cp-primary:disabled { opacity: .5; cursor: not-allowed; }
+.cp-link-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cp-link-form input { min-width: 12em; }
+.cp-link-all { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- cards with a table twin ---- */
+.cp-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--cp-radius); padding: 14px 16px; min-width: 0; }
+.cp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cp-card-head h3 { margin: 0; font-size: 1em; font-weight: 600; }
+.cp-card-tools { display: flex; align-items: center; gap: 8px; }
+.cp-card-note { margin: 4px 0 0; color: var(--text-2); font-size: .84em; }
+.cp-card-body { margin-top: 10px; min-width: 0; }
+.cp-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--surface-2); }
+.cp-table-scroll { overflow: auto; max-height: 360px; }
+.cp-data { width: 100%; border-collapse: collapse; font-size: .9em; font-variant-numeric: tabular-nums; }
+.cp-data th, .cp-data td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line); }
+.cp-data thead th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); font-weight: 500; z-index: 1; }
+.cp-data tbody th { font-weight: 400; }
+.cp-data .num { text-align: right; }
+.cp-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: .84em; color: var(--text); }
+.cp-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.cp-key-line { width: 14px; height: 2px; border-radius: 1px; }
+.cp-key-rect { width: 10px; height: 10px; border-radius: 3px; }
+
+/* ---- charts ---- */
+.cp-chart { display: block; width: 100%; height: auto; overflow: visible; font: 11px var(--sans, system-ui); }
+.cp-chart:focus-visible { outline-offset: 4px; }
+.cp-chart text { fill: var(--text-2); font-variant-numeric: tabular-nums; }
+.cp-chart text.cp-label { fill: var(--text); font-weight: 600; }
+.cp-chart .cp-grid { stroke: var(--grid); stroke-width: 1; }
+.cp-chart .cp-axis { stroke: var(--axis); stroke-width: 1; }
+.cp-chart .cp-gap { fill: var(--gap-fill); }
+.cp-chart .cp-cross { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.cp-chart .cp-hit { fill: transparent; }
+.cp-chart .cp-dot { stroke: var(--surface); pointer-events: none; }
+.cp-chart .cp-bar { transition: opacity .12s; }
+.cp-chart:hover .cp-bar:not(.on), .cp-chart:focus .cp-bar:not(.on) { opacity: .72; }
+.cp-chart:not(:hover):not(:focus) .cp-bar { opacity: 1; }
+.cp-spark { display: block; width: 88px; height: 24px; }
+.cp-wash { opacity: .12; }
+
+.cp-tooltip {
+  position: fixed; z-index: 50; pointer-events: none; min-width: 120px; max-width: 280px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; box-shadow: var(--cp-shadow); font-size: 12px;
+}
+.cp-tt-title { font-weight: 600; margin-bottom: 4px; }
+.cp-tt-row { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.cp-tt-row strong { min-width: 2.5em; }
+.cp-tt-key { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+
+.cp-history { display: grid; gap: 12px; }
+
+/* ---- replies ---- */
+.cp-reply { display: grid; gap: 8px; }
+.cp-reply textarea { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; }
+.cp-reply.cp-sent { opacity: .7; }
+.cp-preview { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); }
+.cp-preview-text { white-space: pre-wrap; }
+
+/* ---- toasts and dialogs ---- */
+.cp-toasts { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
+.cp-toast {
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--neutral);
+  border-radius: 8px; padding: 10px 12px; box-shadow: var(--cp-shadow); font-size: 13px;
+}
+.cp-toast.cp-tone-good { border-left-color: var(--good); }
+.cp-toast.cp-tone-warning { border-left-color: var(--warning); }
+.cp-toast.cp-tone-serious { border-left-color: var(--serious); }
+.cp-toast.cp-tone-critical { border-left-color: var(--critical); }
+.cp-dialog {
+  border: 1px solid var(--line); border-radius: 12px; padding: 0; background: var(--surface); color: var(--text);
+  box-shadow: var(--cp-shadow); width: min(520px, calc(100vw - 32px));
+}
+.cp-dialog-wide { width: min(760px, calc(100vw - 32px)); }
+.cp-dialog::backdrop { background: rgba(10, 10, 12, .45); }
+.cp-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 0; }
+.cp-dialog-head h2 { margin: 0; font-size: 1.05em; }
+.cp-dialog-body { padding: 8px 16px; }
+.cp-dialog-list { max-height: 50vh; border: 1px solid var(--line); border-radius: 8px; }
+.cp-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 16px 16px; }
