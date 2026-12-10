@@ -1,0 +1,16 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+.DS_Store
+.twapp-*.json
+
+# Never commit what the portal reads or stores: its database, backups,
+# captured platform answers or screenshots of real accounts. Fixtures are
+# invented (tests/fixtures/README.md).
+*.db
+*.db-wal
+*.db-shm
+/captures
+*.har
+*.raw.json
+*.png

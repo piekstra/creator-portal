@@ -1,0 +1,717 @@
+//! The snapshot store: SQLite in the data directory, WAL mode, a schema
+//! version in `user_version` and forward-only migrations, each made on a
+//! copy of the file taken first. It is the only history there is: the
+//! platforms report current counts only.
+//!
+//! One snapshot per post per hour (the primary key), so running a snapshot
+//! twice in an hour stores nothing new. A failed hour has no row, and the
+//! `runs` table says why, so a chart shows a gap rather than a line drawn
+//! across it.
+
+use std::path::{Path, PathBuf};
+
+use pk_cli_core::CliError;
+use pk_cli_social::{Account, Post};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::paths;
+
+/// Each entry takes the schema from its index to the next. Never edit one
+/// that has shipped; add the next.
+const MIGRATIONS: &[&str] = &[
+    // 0 -> 1
+    r#"
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        platform TEXT NOT NULL,
+        hour TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL,
+        state TEXT NOT NULL,
+        detail TEXT,
+        cli_version TEXT,
+        mode TEXT,
+        posts INTEGER,
+        scheduled INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX runs_by_platform_hour ON runs(platform, hour);
+    CREATE TABLE posts (
+        platform TEXT NOT NULL,
+        id TEXT NOT NULL,
+        url TEXT,
+        published_at TEXT,
+        scheduled_at TEXT,
+        kind TEXT,
+        title TEXT,
+        caption TEXT,
+        visibility TEXT,
+        labels TEXT,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        PRIMARY KEY (platform, id)
+    );
+    CREATE TABLE counts (
+        platform TEXT NOT NULL,
+        post_id TEXT NOT NULL,
+        hour TEXT NOT NULL,
+        at TEXT NOT NULL,
+        views INTEGER,
+        likes INTEGER,
+        comments INTEGER,
+        shares INTEGER,
+        saves INTEGER,
+        PRIMARY KEY (platform, post_id, hour)
+    );
+    CREATE TABLE accounts (
+        platform TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        handle TEXT,
+        url TEXT,
+        last_seen TEXT NOT NULL,
+        PRIMARY KEY (platform, id)
+    );
+    CREATE TABLE account_counts (
+        platform TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        hour TEXT NOT NULL,
+        at TEXT NOT NULL,
+        followers INTEGER,
+        following INTEGER,
+        posts INTEGER,
+        PRIMARY KEY (platform, account_id, hour)
+    );
+    CREATE TABLE replies (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        post_id TEXT NOT NULL,
+        comment_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        like_it INTEGER NOT NULL,
+        outcome TEXT NOT NULL,
+        reply_id TEXT,
+        detail TEXT,
+        finished_at TEXT
+    );
+    CREATE INDEX replies_by_comment ON replies(platform, comment_id);
+    CREATE TABLE links (
+        platform TEXT NOT NULL,
+        post_id TEXT NOT NULL,
+        design TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (platform, post_id)
+    );
+    CREATE TABLE binaries (
+        platform TEXT PRIMARY KEY,
+        path TEXT NOT NULL,
+        cdhash TEXT,
+        accepted_at TEXT NOT NULL
+    );
+    CREATE TABLE holds (
+        platform TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        since TEXT NOT NULL
+    );
+    "#,
+    // 1 -> 2: how far each counts log has been imported.
+    r#"
+    CREATE TABLE imports (
+        path TEXT PRIMARY KEY,
+        offset INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        at TEXT NOT NULL
+    );
+    "#,
+];
+
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// How many daily backups are kept.
+const KEEP_BACKUPS: usize = 14;
+
+pub struct Store {
+    pub conn: Connection,
+    pub dir: PathBuf,
+}
+
+/// The current time, RFC 3339 in UTC to the second.
+pub fn now() -> String {
+    stamp(jiff::Timestamp::now())
+}
+
+pub fn stamp(t: jiff::Timestamp) -> String {
+    t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// The hour a time falls in, as the store keys it: `2026-12-09T14:00:00Z`.
+pub fn hour_of(t: jiff::Timestamp) -> String {
+    t.strftime("%Y-%m-%dT%H:00:00Z").to_string()
+}
+
+impl Store {
+    /// Open (and create or migrate) the store in `dir`.
+    pub fn open(dir: &Path) -> Result<Self, CliError> {
+        paths::ensure_private_dir(dir)?;
+        let db = paths::database(dir);
+        let conn = Connection::open(&db).map_err(|e| db_err(&db, e))?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .map_err(|e| db_err(&db, e))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| db_err(&db, e))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| db_err(&db, e))?;
+        let mut s = Store {
+            conn,
+            dir: dir.to_path_buf(),
+        };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    fn version(&self) -> Result<i64, CliError> {
+        self.conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(sql)
+    }
+
+    fn migrate(&mut self) -> Result<(), CliError> {
+        let mut v = self.version()?;
+        if v > SCHEMA_VERSION {
+            return Err(CliError::Other(format!(
+                "the database is at schema {v}, newer than this creator-portal knows ({SCHEMA_VERSION}); \
+                 use the build that wrote it"
+            )));
+        }
+        while v < SCHEMA_VERSION {
+            if v > 0 {
+                self.copy_to(&format!("pre-v{}-{}", v + 1, now().replace(':', "")))?;
+            }
+            let tx = self.conn.transaction().map_err(sql)?;
+            tx.execute_batch(MIGRATIONS[v as usize]).map_err(sql)?;
+            tx.pragma_update(None, "user_version", v + 1).map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            v += 1;
+        }
+        Ok(())
+    }
+
+    /// A consistent copy of the database as `backups/portal-<label>.db`.
+    pub fn copy_to(&self, label: &str) -> Result<PathBuf, CliError> {
+        let dir = paths::backups(&self.dir);
+        paths::ensure_private_dir(&dir)?;
+        let path = dir.join(format!("portal-{label}.db"));
+        if path.exists() {
+            return Ok(path);
+        }
+        self.conn
+            .execute("VACUUM INTO ?1", params![path.to_string_lossy()])
+            .map_err(|e| CliError::Other(format!("backup to {} failed: {e}", path.display())))?;
+        Ok(path)
+    }
+
+    /// Today's backup when there is none yet, keeping the newest
+    /// [`KEEP_BACKUPS`] daily ones. `None` when today's already exists.
+    pub fn daily_backup(&self) -> Result<Option<PathBuf>, CliError> {
+        let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+        let dir = paths::backups(&self.dir);
+        if dir.join(format!("portal-{today}.db")).exists() {
+            return Ok(None);
+        }
+        let made = self.copy_to(&today)?;
+        let mut daily: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        daily.retain(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.len() == "portal-YYYY-MM-DD.db".len() && n.starts_with("portal-20")
+            })
+        });
+        daily.sort();
+        while daily.len() > KEEP_BACKUPS {
+            let _ = std::fs::remove_file(daily.remove(0));
+        }
+        Ok(Some(made))
+    }
+
+    pub fn record_run(&self, r: &RunRecord) -> Result<(), CliError> {
+        self.conn
+            .execute(
+                "INSERT INTO runs (platform, hour, started_at, finished_at, state, detail, cli_version, mode, posts, scheduled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    r.platform, r.hour, r.started_at, r.finished_at, r.state, r.detail, r.cli_version, r.mode,
+                    r.posts, r.scheduled
+                ],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Whether this platform's snapshot for `hour` already worked.
+    pub fn hour_done(&self, platform: &str, hour: &str) -> Result<bool, CliError> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM runs WHERE platform = ?1 AND hour = ?2 AND state = 'ok' LIMIT 1",
+                params![platform, hour],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(sql)
+    }
+
+    /// Store one platform's posts and their counts for `hour`. Counts already
+    /// stored for that post and hour stay as they are.
+    pub fn store_posts(&mut self, posts: &[Post], hour: &str, at: &str) -> Result<usize, CliError> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        let mut stored = 0;
+        for p in posts {
+            let labels = (!p.labels.is_empty())
+                .then(|| serde_json::to_string(&p.labels).unwrap_or_default());
+            tx.execute(
+                "INSERT INTO posts (platform, id, url, published_at, scheduled_at, kind, title, caption, visibility, labels, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                 ON CONFLICT (platform, id) DO UPDATE SET
+                   url = excluded.url, published_at = excluded.published_at, scheduled_at = excluded.scheduled_at,
+                   kind = excluded.kind, title = excluded.title, caption = excluded.caption,
+                   visibility = excluded.visibility, labels = excluded.labels, last_seen = excluded.last_seen",
+                params![
+                    p.platform, p.id, p.url, p.published_at, p.scheduled_at, p.kind, p.title, p.caption,
+                    p.visibility, labels, at
+                ],
+            )
+            .map_err(sql)?;
+            let c = &p.counts;
+            stored += tx
+                .execute(
+                    "INSERT OR IGNORE INTO counts (platform, post_id, hour, at, views, likes, comments, shares, saves)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        p.platform,
+                        p.id,
+                        hour,
+                        at,
+                        c.views.map(|n| n as i64),
+                        c.likes.map(|n| n as i64),
+                        c.comments.map(|n| n as i64),
+                        c.shares.map(|n| n as i64),
+                        c.saves.map(|n| n as i64)
+                    ],
+                )
+                .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(stored)
+    }
+
+    /// Store a platform's accounts and their counts for `hour`. A platform
+    /// first read before it reported its account id kept its history under
+    /// an empty id; with one account known, that history moves to it.
+    pub fn store_accounts(
+        &mut self,
+        accounts: &[Account],
+        hour: &str,
+        at: &str,
+    ) -> Result<(), CliError> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        for a in accounts {
+            tx.execute(
+                "INSERT INTO accounts (platform, id, name, handle, url, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (platform, id) DO UPDATE SET name = excluded.name, handle = excluded.handle,
+                   url = excluded.url, last_seen = excluded.last_seen",
+                params![a.platform, a.id, a.name, a.handle, a.url, at],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO account_counts (platform, account_id, hour, at, followers, following, posts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    a.platform,
+                    a.id,
+                    hour,
+                    at,
+                    a.followers.map(|n| n as i64),
+                    a.following.map(|n| n as i64),
+                    a.posts.map(|n| n as i64)
+                ],
+            )
+            .map_err(sql)?;
+        }
+        if let [only] = accounts {
+            if !only.id.is_empty() {
+                tx.execute(
+                    "UPDATE OR IGNORE account_counts SET account_id = ?2 WHERE platform = ?1 AND account_id = ''",
+                    params![only.platform, only.id],
+                )
+                .map_err(sql)?;
+                tx.execute(
+                    "DELETE FROM accounts WHERE platform = ?1 AND id = ''",
+                    params![only.platform],
+                )
+                .map_err(sql)?;
+            }
+        }
+        tx.commit().map_err(sql)?;
+        Ok(())
+    }
+
+    // Holds: a platform a scheduled run must not call until a person clears it.
+
+    pub fn hold(&self, platform: &str) -> Result<Option<Hold>, CliError> {
+        self.conn
+            .query_row(
+                "SELECT reason, since FROM holds WHERE platform = ?1",
+                params![platform],
+                |r| {
+                    Ok(Hold {
+                        reason: r.get(0)?,
+                        since: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn set_hold(&self, platform: &str, reason: &str) -> Result<(), CliError> {
+        self.conn
+            .execute(
+                "INSERT INTO holds (platform, reason, since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (platform) DO UPDATE SET reason = excluded.reason",
+                params![platform, reason, now()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn clear_hold(&self, platform: &str) -> Result<bool, CliError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM holds WHERE platform = ?1", params![platform])
+            .map_err(sql)?
+            > 0)
+    }
+
+    /// The binary a person last allowed for this platform: its path and hash.
+    pub fn accepted_binary(
+        &self,
+        platform: &str,
+    ) -> Result<Option<(String, Option<String>)>, CliError> {
+        self.conn
+            .query_row(
+                "SELECT path, cdhash FROM binaries WHERE platform = ?1",
+                params![platform],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn accept_binary(
+        &self,
+        platform: &str,
+        path: &str,
+        cdhash: Option<&str>,
+    ) -> Result<(), CliError> {
+        self.conn
+            .execute(
+                "INSERT INTO binaries (platform, path, cdhash, accepted_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (platform) DO UPDATE SET path = excluded.path, cdhash = excluded.cdhash,
+                   accepted_at = excluded.accepted_at",
+                params![platform, path, cdhash, now()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    // Links: a post joined to a design by hand.
+
+    pub fn link(
+        &self,
+        platform: &str,
+        post_id: &str,
+        design: Option<&str>,
+    ) -> Result<(), CliError> {
+        match design {
+            Some(d) => self
+                .conn
+                .execute(
+                    "INSERT INTO links (platform, post_id, design, at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (platform, post_id) DO UPDATE SET design = excluded.design, at = excluded.at",
+                    params![platform, post_id, d, now()],
+                )
+                .map_err(sql)?,
+            None => self
+                .conn
+                .execute("DELETE FROM links WHERE platform = ?1 AND post_id = ?2", params![platform, post_id])
+                .map_err(sql)?,
+        };
+        Ok(())
+    }
+
+    pub fn links(&self) -> Result<Vec<(String, String, String)>, CliError> {
+        let mut st = self
+            .conn
+            .prepare("SELECT platform, post_id, design FROM links")
+            .map_err(sql)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    // Replies: every attempt, with the comment it answers.
+
+    pub fn reply_started(&self, a: &ReplyAttempt) -> Result<i64, CliError> {
+        self.conn
+            .execute(
+                "INSERT INTO replies (at, platform, post_id, comment_id, text, like_it, outcome)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'sending')",
+                params![now(), a.platform, a.post_id, a.comment_id, a.text, a.like],
+            )
+            .map_err(sql)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn reply_finished(
+        &self,
+        id: i64,
+        outcome: &str,
+        reply_id: Option<&str>,
+        detail: &str,
+    ) -> Result<(), CliError> {
+        self.conn
+            .execute(
+                "UPDATE replies SET outcome = ?2, reply_id = ?3, detail = ?4, finished_at = ?5 WHERE id = ?1",
+                params![id, outcome, reply_id, detail, now()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn reply_log(&self, limit: u32) -> Result<Vec<ReplyRow>, CliError> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, at, platform, post_id, comment_id, text, like_it, outcome, reply_id, detail
+                 FROM replies ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(sql)?;
+        let rows = st
+            .query_map(params![limit], |r| {
+                Ok(ReplyRow {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    platform: r.get(2)?,
+                    post_id: r.get(3)?,
+                    comment_id: r.get(4)?,
+                    text: r.get(5)?,
+                    like: r.get::<_, i64>(6)? != 0,
+                    outcome: r.get(7)?,
+                    reply_id: r.get(8)?,
+                    detail: r.get(9)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    /// Earlier attempts on this comment that sent, or may have sent, a reply.
+    pub fn earlier_attempts(
+        &self,
+        platform: &str,
+        comment_id: &str,
+    ) -> Result<Vec<ReplyRow>, CliError> {
+        Ok(self
+            .reply_log(1000)?
+            .into_iter()
+            .filter(|r| r.platform == platform && r.comment_id == comment_id)
+            .filter(|r| matches!(r.outcome.as_str(), "sent" | "unknown" | "sending"))
+            .collect())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hold {
+    pub reason: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunRecord {
+    pub platform: String,
+    pub hour: String,
+    pub started_at: String,
+    pub finished_at: String,
+    /// `ok`, `signin` (the sign-in needs renewing), `held` (waits for a
+    /// person), `unavailable` (no `social/v1`, or output that does not
+    /// match), `missing` (not installed), `busy`, `failed`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posts: Option<i64>,
+    pub scheduled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplyAttempt {
+    pub platform: String,
+    pub post_id: String,
+    pub comment_id: String,
+    pub text: String,
+    pub like: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplyRow {
+    pub id: i64,
+    pub at: String,
+    pub platform: String,
+    pub post_id: String,
+    pub comment_id: String,
+    pub text: String,
+    pub like: bool,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+pub fn sql(e: rusqlite::Error) -> CliError {
+    CliError::Other(format!("database: {e}"))
+}
+
+fn db_err(path: &Path, e: rusqlite::Error) -> CliError {
+    CliError::Other(format!("cannot open {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pk_cli_social::platform;
+
+    fn post(id: &str, views: Option<u64>) -> Post {
+        let mut p = Post::new(platform::DIVOOM, id);
+        p.counts.views = views;
+        p
+    }
+
+    #[test]
+    fn a_new_store_is_at_the_current_schema_in_wal_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        assert_eq!(s.version().unwrap(), SCHEMA_VERSION);
+        let mode: String = s
+            .conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(s);
+        Store::open(d.path()).unwrap();
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused_not_rewritten() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        s.conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(s);
+        assert!(Store::open(d.path()).is_err());
+    }
+
+    #[test]
+    fn one_snapshot_per_post_and_hour() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::open(d.path()).unwrap();
+        let h = "2026-12-09T14:00:00Z";
+        assert_eq!(
+            s.store_posts(
+                &[post("1", Some(5)), post("2", None)],
+                h,
+                "2026-12-09T14:07:00Z"
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            s.store_posts(&[post("1", Some(9))], h, "2026-12-09T14:40:00Z")
+                .unwrap(),
+            0
+        );
+        let (v, n): (Option<i64>, i64) = s
+            .conn
+            .query_row(
+                "SELECT views, (SELECT COUNT(*) FROM counts) FROM counts WHERE post_id = '1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((v, n), (Some(5), 2));
+        let unreported: Option<i64> = s
+            .conn
+            .query_row("SELECT views FROM counts WHERE post_id = '2'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(unreported, None, "not reported stays null, never 0");
+    }
+
+    #[test]
+    fn follower_history_kept_before_the_id_was_known_joins_the_account() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::open(d.path()).unwrap();
+        let mut anon = Account::new(platform::DIVOOM, "", "Divoom");
+        anon.followers = Some(10);
+        s.store_accounts(&[anon], "2026-12-09T14:00:00Z", "t")
+            .unwrap();
+        let mut known = Account::new(platform::DIVOOM, "42", "Studio");
+        known.followers = Some(11);
+        s.store_accounts(&[known], "2026-12-09T15:00:00Z", "t")
+            .unwrap();
+        let ids: Vec<String> = s
+            .conn
+            .prepare("SELECT DISTINCT account_id FROM account_counts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, ["42"]);
+    }
+
+    #[test]
+    fn backups_are_daily_copies() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        let first = s.daily_backup().unwrap();
+        assert!(first.as_ref().is_some_and(|p| p.exists()));
+        assert!(s.daily_backup().unwrap().is_none(), "one a day");
+    }
+
+    #[test]
+    fn holds_and_links_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        s.set_hold("tiktok", "new build").unwrap();
+        assert_eq!(s.hold("tiktok").unwrap().unwrap().reason, "new build");
+        assert!(s.clear_hold("tiktok").unwrap());
+        assert!(s.hold("tiktok").unwrap().is_none());
+        s.link("youtube", "v1", Some("snow-globe")).unwrap();
+        assert_eq!(
+            s.links().unwrap(),
+            [("youtube".into(), "v1".into(), "snow-globe".into())]
+        );
+        s.link("youtube", "v1", None).unwrap();
+        assert!(s.links().unwrap().is_empty());
+    }
+}

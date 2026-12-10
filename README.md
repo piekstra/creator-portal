@@ -1,0 +1,266 @@
+# creator-portal
+
+A local web portal for one creator's posts across Divoom's gallery,
+Instagram, Facebook, Threads, TikTok and YouTube: each design with every
+post of it and its numbers, the posting plan against what went out, how
+posts are received over time, and the comments waiting for an answer.
+
+It runs on your own computer, on 127.0.0.1 only. It holds no platform
+credential: it reads each platform through that platform's own command-line
+tool, run with `--json`, and every reply goes through that tool's own
+`--dry-run` and `--force`.
+
+Unofficial; not affiliated with or endorsed by Divoom, Meta, TikTok or
+Google.
+
+## What it shows
+
+| View | What it is | Where it comes from |
+|---|---|---|
+| Content | Each design, every post of it on every platform, and each post's newest views, likes, comments, shares and saves with the age of the reading | the snapshot store, joined to designs by your publish ledgers, your calendar and links you make by hand |
+| Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion | your plan's `calendar.yaml` and the store |
+| Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
+| Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
+
+A count a platform does not report shows as "—" and is stored as null,
+never 0. Every number carries the time it was read. A chart breaks its
+line at an hour with no snapshot and shades it; nothing is interpolated.
+A platform whose tool is missing, prints the wrong profile, timed out or
+needs its sign-in renewed says so in its own words, and the others keep
+working.
+
+## How it reads the platforms
+
+Every platform tool speaks one shape, the `social/v1` profile of the
+piekstra CLI family ([cli-common DESIGN.md §1.8](https://github.com/piekstra/cli-common/blob/main/DESIGN.md)):
+
+| Platform | Tool | Command prefix |
+|---|---|---|
+| divoom | `pixoo` ([divoom-64-cli](https://github.com/piekstra/divoom-64-cli)) | `pixoo community` |
+| instagram, facebook, threads | `meta` ([meta-cli](https://github.com/piekstra/meta-cli)) | `meta --platform <name>` |
+| tiktok | `tiktok` ([tiktok-cli](https://github.com/piekstra/tiktok-cli)) | |
+| youtube | `youtube` ([youtube-cli](https://github.com/piekstra/youtube-cli)) | |
+
+The portal asks each tool `info --json` first. A tool that does not
+declare `social/v1` is shown as unavailable rather than guessed at. One
+exception: a `pixoo` that predates the profile is read through its own
+`pixoo community posts` and `unanswered` documents, for reading only, so a
+Divoom history can start before it is updated.
+
+The portal calls `accounts list`, `posts list --limit N`,
+`comments unanswered`, `comments list <post>` and
+`comments reply <post> <comment> <text>`. Each tool keeps its own sign-in
+and renews it under its own lock. The portal's lock covers only the
+portal's own calls: one lock per platform, with a bounded wait that ends
+in "busy".
+
+## The snapshot store
+
+The platforms report current counts only. The portal's history is a
+SQLite database it fills once an hour, and nothing else:
+
+- It lives in the user data directory:
+  `~/Library/Application Support/creator-portal/portal.db` on macOS, or
+  `$XDG_DATA_HOME/creator-portal` elsewhere. `CREATOR_PORTAL_DATA`
+  overrides it.
+- It runs in WAL mode with one writer at a time.
+- It carries a schema version. Migrations only go forward, and the file is
+  copied to `backups/` before each one. It is also copied once a day, and
+  14 copies are kept. `creator-portal backup` makes one now.
+- A snapshot stores at most one reading per post per hour. A second run in
+  the same hour keeps the first reading.
+- Each run records, for each platform, whether it worked, with the tool's
+  version and the reason when it did not. `creator-portal status` shows
+  them.
+- A community watcher that already reads one platform's counts every hour
+  (`watcher_stats` and `watcher_platform`, below) is that platform's
+  source, so the platform is not asked twice. Each snapshot imports the
+  watcher's new log lines. The portal reads that platform itself only once
+  the log's newest line is two hours old, which means the watcher has
+  stopped. A log line never replaces a reading the portal took in the same
+  hour.
+
+### The schedule
+
+`creator-portal schedule install` adds a launchd job that runs
+`creator-portal snapshot --scheduled` at minute 7 of every hour. An hourly
+pace is plenty for counts.
+
+A scheduled run happens with nobody at the screen, so it never calls a
+tool in a way that could put up a dialog:
+
+- It does not call a tool binary that has never run here at the screen.
+  On macOS a newly built tool's first keychain read asks for permission.
+  The portal holds that platform ("held for you") until a run at the
+  screen: `creator-portal snapshot`, or Refresh in the portal.
+- When a call runs out of time, most likely on such a dialog, the platform
+  is held the same way.
+- A run at the screen accepts the binary it finds and lifts the hold once
+  the platform answers. `creator-portal release <platform>` lifts a hold
+  by hand.
+
+## Replies, exactly once
+
+Replies are off unless the portal was started with `serve --writes`.
+Even then, each reply takes two steps that you see:
+
+1. **Preview.** The portal reads the comment's thread again, then runs the
+   tool's `comments reply --dry-run`. It shows you that dry run, plus any
+   earlier attempt on the same comment.
+2. **Send.** The portal takes the platform's lock and reads the thread once
+   more. It sends with `--force` only if the comment is still unanswered by
+   you, and only the exact reply you previewed: the preview's token is
+   bound to the platform, post, comment, text and like, works once, and
+   expires after ten minutes.
+
+Every attempt is recorded locally with the comment it answers. Two outcomes
+need care:
+
+- **No clear answer.** A reply that times out, or ends in an upstream error
+  or unreadable output, may still have been sent. The portal does not call
+  it failed. It reads the thread again and reports "sent" if your reply is
+  there, otherwise "unknown". It never sends again on its own.
+- **Answered elsewhere.** A comment answered meanwhile, in the platform's
+  app, by another tool or by a watcher, is reported as answered, and
+  nothing is sent.
+
+`creator-portal reply <platform> <post> <comment> <text>` does the same
+from a terminal. `--dry-run` stops after the preview. Without a terminal
+to ask in, a send needs `--force`, or it exits 6.
+
+Likes go only on comments on your own posts, through the tools' official
+APIs, with `--like` on the reply.
+
+## Security
+
+Any web page open in your browser can send requests to a port on
+127.0.0.1, so every request is checked:
+
+- **Listener.** The portal binds 127.0.0.1 only. The `Host` header must
+  name it, which defeats DNS rebinding.
+- **Secret.** Every `/api/` route needs `X-Portal-Secret`. The secret is
+  random, made at each launch, and written only into the page the portal
+  serves.
+- **Changes.** A change is a `POST` of JSON carrying this page's own
+  `Origin`. Cross-site fetches are refused.
+- **Content.** The page runs under a strict Content-Security-Policy:
+  scripts and styles only from the portal itself, no inline script, no
+  framing. Comment text, names and captions are other people's words. They
+  are rendered as plain text, never as markup.
+
+See SECURITY.md for what the portal keeps and how to report a problem.
+
+## Install
+
+```sh
+make install                    # signed, from Cargo.lock
+creator-portal config set plan_dir ~/path/to/plan      # where calendar.yaml lives
+creator-portal ledger add ~/path/to/published.json --platform divoom --id-key gallery_id
+creator-portal snapshot         # the first run, at the screen
+creator-portal schedule install # then hourly
+creator-portal serve --open     # read-only; add --writes to reply from the page
+```
+
+`creator-portal config show` prints every setting with its default.
+Settings live in `~/.config/creator-portal/config.json`
+(`CREATOR_PORTAL_CONFIG` overrides it):
+
+| Key | What it is |
+|---|---|
+| `plan_dir` | A folder with `calendar.yaml`: dated entries, each a design with its series and a planned time per platform (`pixoo-studio-calendar/v1`) |
+| `ledgers` | Publish ledgers (`ledger add`): JSON whose top-level keys are design slugs, with post ids under a key you name, at any depth |
+| `watcher_log`, `watcher_state` | A community watcher's events log (`YYYY-MM-DD HH:MM KIND detail` lines) and its state file, shown beside the inbox |
+| `watcher_stats`, `watcher_platform` | That watcher's counts log (JSON lines, `{"v": 1, "at", "followers", "posts": [...]}`), imported by each snapshot and used in place of the portal's own read while it is current; the platform it watches (default `divoom`) |
+| `port` | `serve`'s port on 127.0.0.1 (default 8765) |
+| `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
+| `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
+
+A post is joined to its design by, in order:
+
+1. a link you made (`creator-portal link`, or the page's link form);
+2. a ledger entry;
+3. a calendar post that names its post id or address.
+
+The portal never infers a design from a post's own title or caption. The
+calendar view suggests a likely post, and you confirm it.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `serve [--port N] [--writes] [--open]` | The web portal |
+| `snapshot [--scheduled] [--again] [--platform P]` | Read every platform and store this hour |
+| `status` | Each platform's state, last good reading and any hold; the schedule |
+| `designs`, `posts [--platform P] [--unjoined]` | The content view |
+| `history <platform> <post>` | One post's counts at every stored hour, gaps included |
+| `reception [--days N]` | The reception view's numbers |
+| `calendar [--from D] [--to D]` | The calendar view |
+| `inbox [--platform P]` | Comments waiting for an answer, read now |
+| `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
+| `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |
+| `release <platform>` | Lift a hold |
+| `backup` | Copy the store now |
+| `schedule install \| remove \| status` | The hourly job |
+| `config show \| path \| set`, `ledger list \| add \| remove` | Settings |
+| `info`, `completions <shell>` | Family conventions |
+
+Every command takes `--json` and prints one document tagged
+`creator-portal-<view>/v1`. Exit codes follow the family's conventions:
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 2 | usage |
+| 3 | sign-in |
+| 4 | not found |
+| 5 | upstream, or a reply whose fate is unknown |
+| 6 | confirmation needed |
+
+## Why this stack
+
+**A Rust binary on cli-common**, like the platform tools it reads. The
+crate `pk-cli-social` defines the documents the platform tools print. The
+portal reads them through the same crate, so a change to the profile shows
+up as a compile error here instead of an empty column. It also gets the
+family's conventions as a matter of course: `--json`, exit codes, `info`,
+config, completions, signing. One `cargo install` gives one binary with no
+runtime to manage.
+
+The other parts:
+
+- **tiny_http.** Already in the family through divoom-64-cli. A
+  synchronous server with one thread per request suits one person on
+  localhost: no async runtime, nothing listening beyond 127.0.0.1.
+- **SQLite through rusqlite, bundled.** One file in the data directory. WAL
+  lets the page read while the hourly job writes. `VACUUM INTO` gives
+  consistent copies for backups and before migrations.
+- **jiff** for time zones. The calendar is written in local time, and the
+  views compare it with instants. chrono's time-zone support pulls in
+  crates with open maintenance advisories.
+- **saphyr** reads `calendar.yaml` as plain Rust. The serde_yaml family
+  carries unmaintained-crate advisories.
+- **A static frontend**, embedded in the binary. It is plain JavaScript and
+  SVG with no build step and no third-party script, which is what lets the
+  CSP say `script-src 'self'`. The charts follow one design method:
+  - a fixed colour per platform, validated for colour-vision deficiency in
+    light and in dark;
+  - one axis per chart, and small multiples for followers;
+  - direct labels, a table view for every chart, and a hover layer;
+  - gaps shown, never drawn across.
+
+## Development
+
+```sh
+make verify    # fmt-check, clippy -D warnings, tests, an offline smoke run
+```
+
+The tests run offline. They call stand-in platform tools (shell scripts
+under `tests/fixtures/fake-social`) and use a fresh data directory and
+config, so no test reads your store, your config or a real platform. The
+fixtures are invented (`tests/fixtures/README.md`). A test walks every
+tracked file for the shapes personal data takes.
+
+## License
+
+Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
+Public License, version 3 only (AGPL-3.0-only); see LICENSE.

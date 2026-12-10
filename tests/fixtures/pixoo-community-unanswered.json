@@ -1,0 +1,10 @@
+{
+  "schema": "pixoo-community-unanswered/v1",
+  "posts_checked": 1,
+  "unanswered": [
+    { "gallery_id": 900002, "comment_id": 900021, "user_id": 100000002, "name": "Commenter A", "text": "Lovely colours", "date": "2026-12-09T15:00:00Z", "replies_cut": false, "post": "Snowy Harbour" }
+  ],
+  "truncated": false,
+  "cut_posts": [],
+  "failed_posts": [{ "gallery_id": 900001, "error": "the gallery answered 500" }]
+}

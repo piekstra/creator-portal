@@ -1,0 +1,428 @@
+//! Reading one platform through its CLI: which profile it declares, its
+//! accounts, its posts, the comments waiting for an answer and a thread.
+//!
+//! A CLI that declares `social/v1` in `info.profiles` is read through the
+//! profile's documents and nothing else. One that does not is unavailable,
+//! with one exception kept until its producer ships the profile: `pixoo
+//! community` (Divoom) is read through its own `pixoo-community-*` shapes,
+//! for reads only, so its history starts now. A document that does not
+//! parse makes that platform unavailable; the others go on.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use pk_cli_social::{kind, schema, Account, Comment, Paged, Post, Unanswered, Waiting, PROFILE};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::config::PlatformCfg;
+use crate::runner::{self, Outcome};
+
+pub const INFO_TIMEOUT: Duration = Duration::from_secs(30);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// A platform's posts, the accounts read beside them, and the warnings the
+/// list carried.
+pub type PostsRead = (Vec<Post>, Vec<Account>, Vec<String>);
+
+/// How a platform's CLI is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// `social/v1`.
+    Social,
+    /// `pixoo community`'s own shapes, reads only.
+    PixooCommunity,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Social => "social/v1",
+            Mode::PixooCommunity => "pixoo-community",
+        }
+    }
+
+    pub fn can_reply(self) -> bool {
+        self == Mode::Social
+    }
+}
+
+/// Why a platform could not be read, as the views show it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Problem {
+    /// `signin`, `missing`, `unavailable`, `busy`, `timeout`, `failed`.
+    pub state: &'static str,
+    pub detail: String,
+}
+
+impl Problem {
+    pub fn new(state: &'static str, detail: impl Into<String>) -> Self {
+        Problem {
+            state,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn from_outcome(what: &str, o: &Outcome) -> Self {
+        let state = match o {
+            o if o.needs_signin() => "signin",
+            Outcome::Missing(_) => "missing",
+            Outcome::TimedOut(_) => "timeout",
+            Outcome::BadOutput(_) => "unavailable",
+            _ => "failed",
+        };
+        Problem::new(state, format!("{what}: {}", o.describe()))
+    }
+}
+
+/// A platform's CLI, found and asked what it is.
+#[derive(Debug, Clone)]
+pub struct Cli {
+    pub cfg: PlatformCfg,
+    pub path: PathBuf,
+    pub version: Option<String>,
+    pub mode: Mode,
+}
+
+impl Cli {
+    /// Find the program and read its `info`.
+    pub fn probe(cfg: &PlatformCfg) -> Result<Cli, Problem> {
+        let path = runner::resolve(&cfg.program)
+            .ok_or_else(|| Problem::new("missing", format!("{} is not installed", cfg.program)))?;
+        let info = match runner::run(&path, &["info".into(), "--json".into()], INFO_TIMEOUT) {
+            Outcome::Ok(v) => v,
+            o => return Err(Problem::from_outcome(&format!("{} info", cfg.program), &o)),
+        };
+        let version = info
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let declares = info
+            .get("profiles")
+            .and_then(Value::as_array)
+            .is_some_and(|ps| ps.iter().any(|p| p.as_str() == Some(PROFILE)));
+        let mode = if declares {
+            Mode::Social
+        } else if cfg.legacy.as_deref() == Some("pixoo-community") {
+            Mode::PixooCommunity
+        } else {
+            return Err(Problem::new(
+                "unavailable",
+                format!(
+                    "{} {} does not declare {PROFILE}",
+                    cfg.program,
+                    version.as_deref().unwrap_or("")
+                ),
+            ));
+        };
+        Ok(Cli {
+            cfg: cfg.clone(),
+            path,
+            version,
+            mode,
+        })
+    }
+
+    fn call(
+        &self,
+        command: &[&str],
+        flags: &[&str],
+        positionals: &[&str],
+        timeout: Duration,
+    ) -> Outcome {
+        runner::run(
+            &self.path,
+            &runner::argv(&self.cfg, command, flags, positionals),
+            timeout,
+        )
+    }
+
+    fn read<T: DeserializeOwned>(
+        &self,
+        command: &[&str],
+        flags: &[&str],
+        positionals: &[&str],
+        want: &str,
+    ) -> Result<T, Problem> {
+        let what = format!("{} {}", self.cfg.program, command.join(" "));
+        match self.call(command, flags, positionals, READ_TIMEOUT) {
+            Outcome::Ok(v) => {
+                parse(&v, want).map_err(|e| Problem::new("unavailable", format!("{what}: {e}")))
+            }
+            o => Err(Problem::from_outcome(&what, &o)),
+        }
+    }
+
+    /// The platform's accounts, and the warnings the list carried. A CLI
+    /// that has no `accounts list` (exit 2) gives none, which is not an error.
+    pub fn accounts(&self) -> Result<Vec<Account>, Problem> {
+        match self.mode {
+            Mode::Social => {
+                let what = format!("{} accounts list", self.cfg.program);
+                match self.call(&["accounts", "list"], &[], &[], READ_TIMEOUT) {
+                    Outcome::Ok(v) => {
+                        let list: Paged<Account> = parse(&v, schema::ACCOUNT_LIST)
+                            .map_err(|e| Problem::new("unavailable", format!("{what}: {e}")))?;
+                        Ok(list
+                            .items
+                            .into_iter()
+                            .filter(|a| a.platform == self.cfg.name)
+                            .collect())
+                    }
+                    Outcome::Failed { code: 2, .. } => Ok(Vec::new()),
+                    o => Err(Problem::from_outcome(&what, &o)),
+                }
+            }
+            Mode::PixooCommunity => Ok(Vec::new()),
+        }
+    }
+
+    /// The newest `limit` posts with their counts (and, for Divoom read
+    /// through its own shapes, the account it reports beside them).
+    pub fn posts(&self, limit: u32) -> Result<PostsRead, Problem> {
+        match self.mode {
+            Mode::Social => {
+                let limit = limit.to_string();
+                let list: Paged<Post> = self.read(
+                    &["posts", "list"],
+                    &["--limit", &limit],
+                    &[],
+                    schema::POST_LIST,
+                )?;
+                let warnings = list
+                    .warnings
+                    .iter()
+                    .map(|w| format!("{}: {}", w.code, w.message))
+                    .collect();
+                let mut warnings: Vec<String> = warnings;
+                if list.next_cursor.is_some() {
+                    warnings.push(format!(
+                        "more than {limit} posts: only the newest {limit} are read"
+                    ));
+                }
+                let posts = list
+                    .items
+                    .into_iter()
+                    .filter(|p| p.platform == self.cfg.name)
+                    .collect();
+                Ok((posts, Vec::new(), warnings))
+            }
+            Mode::PixooCommunity => {
+                let what = format!("{} community posts", self.cfg.program);
+                match self.call(&["posts"], &[], &[], READ_TIMEOUT) {
+                    Outcome::Ok(v) => pixoo_posts(&v, &self.cfg.name)
+                        .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
+                    o => Err(Problem::from_outcome(&what, &o)),
+                }
+            }
+        }
+    }
+
+    /// The comments waiting for an answer, read fresh.
+    pub fn unanswered(&self) -> Result<Unanswered, Problem> {
+        match self.mode {
+            Mode::Social => self.read(
+                &["comments", "unanswered"],
+                &[],
+                &[],
+                schema::COMMENT_UNANSWERED,
+            ),
+            Mode::PixooCommunity => {
+                let what = format!("{} community unanswered", self.cfg.program);
+                match self.call(&["unanswered"], &[], &[], READ_TIMEOUT) {
+                    Outcome::Ok(v) => pixoo_unanswered(&v, &self.cfg.name)
+                        .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
+                    o => Err(Problem::from_outcome(&what, &o)),
+                }
+            }
+        }
+    }
+
+    /// One post's comments, each thread with its replies (social/v1 only).
+    pub fn thread(&self, post_id: &str) -> Result<Vec<Comment>, Problem> {
+        if !self.mode.can_reply() {
+            return Err(Problem::new(
+                "unavailable",
+                format!("{} predates {PROFILE}", self.cfg.program),
+            ));
+        }
+        let list: Paged<Comment> =
+            self.read(&["comments", "list"], &[], &[post_id], schema::COMMENT_LIST)?;
+        Ok(list.items)
+    }
+
+    /// `comments reply`, as a dry run or for real.
+    pub fn reply(
+        &self,
+        post_id: &str,
+        comment_id: &str,
+        text: &str,
+        like: bool,
+        dry_run: bool,
+    ) -> Outcome {
+        let mut flags = vec![if dry_run { "--dry-run" } else { "--force" }];
+        if like {
+            flags.push("--like");
+        }
+        let timeout = if dry_run { READ_TIMEOUT } else { WRITE_TIMEOUT };
+        self.call(
+            &["comments", "reply"],
+            &flags,
+            &[post_id, comment_id, text],
+            timeout,
+        )
+    }
+}
+
+/// A document of the expected schema, read into its type.
+pub fn parse<T: DeserializeOwned>(v: &Value, want: &str) -> Result<T, String> {
+    pk_cli_social::read(v, want).map_err(|e| e.to_string())
+}
+
+fn id_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn count(v: &Value) -> Option<u64> {
+    v.as_u64()
+}
+
+/// `pixoo-community-posts/v1` as profile posts, and the account counts it
+/// reports beside them (under an empty account id: the document has none).
+pub fn pixoo_posts(v: &Value, platform: &str) -> Result<PostsRead, String> {
+    if v.get("schema").and_then(Value::as_str) != Some("pixoo-community-posts/v1") {
+        return Err("expected pixoo-community-posts/v1".into());
+    }
+    let items = v
+        .get("posts")
+        .and_then(Value::as_array)
+        .ok_or("no posts array")?;
+    let mut posts = Vec::with_capacity(items.len());
+    for p in items {
+        let id = id_string(&p["gallery_id"]).ok_or("a post without gallery_id")?;
+        let mut post = Post::new(platform, id);
+        post.title = p["title"].as_str().map(str::to_string);
+        post.published_at = p["posted"].as_str().map(str::to_string);
+        post.kind = Some(kind::ANIMATION.into());
+        post.visibility = p["private"]
+            .as_bool()
+            .map(|private| if private { "private" } else { "public" }.into());
+        post.counts.views = count(&p["views"]);
+        post.counts.likes = count(&p["likes"]);
+        post.counts.comments = count(&p["comments"]);
+        posts.push(post);
+    }
+    let mut account = Account::new(platform, "", "Divoom account");
+    account.followers = count(&v["follower_count"]);
+    account.following = count(&v["following_count"]);
+    account.posts = Some(posts.len() as u64);
+    let mut warnings = vec![format!(
+        "read through pixoo's own shapes: pixoo predates {PROFILE}"
+    )];
+    if v["truncated"].as_bool() == Some(true) {
+        warnings.push("pixoo cut the post list short".into());
+    }
+    Ok((posts, vec![account], warnings))
+}
+
+/// `pixoo-community-unanswered/v1` as `comment-unanswered/v1`.
+pub fn pixoo_unanswered(v: &Value, platform: &str) -> Result<Unanswered, String> {
+    if v.get("schema").and_then(Value::as_str) != Some("pixoo-community-unanswered/v1") {
+        return Err("expected pixoo-community-unanswered/v1".into());
+    }
+    let rows = v
+        .get("unanswered")
+        .and_then(Value::as_array)
+        .ok_or("no unanswered array")?;
+    let mut out = Unanswered {
+        posts_checked: v["posts_checked"].as_u64().unwrap_or(0),
+        ..Default::default()
+    };
+    for r in rows {
+        out.unanswered.push(Waiting {
+            platform: platform.to_string(),
+            post_id: id_string(&r["gallery_id"]).ok_or("a row without gallery_id")?,
+            post_url: None,
+            post: r["post"].as_str().map(str::to_string),
+            comment_id: id_string(&r["comment_id"]).ok_or("a row without comment_id")?,
+            author: r["name"].as_str().unwrap_or("").to_string(),
+            author_id: id_string(&r["user_id"]),
+            text: r["text"].as_str().unwrap_or("").to_string(),
+            created_at: r["date"].as_str().map(str::to_string),
+            replies_cut: r["replies_cut"].as_bool().unwrap_or(false),
+        });
+    }
+    out.truncated = v["truncated"].as_bool().unwrap_or(false);
+    out.cut_posts = v["cut_posts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(id_string)
+        .collect();
+    out.failed_posts = v["failed_posts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| pk_cli_social::FailedPost {
+            post_id: id_string(&f["gallery_id"]).unwrap_or_default(),
+            error: f["error"].as_str().unwrap_or("").to_string(),
+        })
+        .collect();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Value {
+        let p = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn pixoo_posts_read_as_profile_posts() {
+        let (posts, accounts, warnings) =
+            pixoo_posts(&fixture("pixoo-community-posts.json"), "divoom").unwrap();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(posts[0].id, "900003");
+        assert_eq!(posts[0].visibility.as_deref(), Some("private"));
+        assert_eq!(posts[1].counts.views, Some(120));
+        assert_eq!(
+            posts[1].counts.shares, None,
+            "Divoom reports no shares: null, not 0"
+        );
+        assert_eq!(accounts[0].followers, Some(7));
+        assert_eq!(accounts[0].id, "");
+        assert!(warnings[0].contains("predates"));
+    }
+
+    #[test]
+    fn pixoo_unanswered_reads_as_the_profile_shape() {
+        let u = pixoo_unanswered(&fixture("pixoo-community-unanswered.json"), "divoom").unwrap();
+        assert_eq!(u.unanswered.len(), 1);
+        let w = &u.unanswered[0];
+        assert_eq!(
+            (w.post_id.as_str(), w.comment_id.as_str(), w.author.as_str()),
+            ("900002", "900021", "Commenter A")
+        );
+        assert_eq!(u.failed_posts[0].post_id, "900001");
+    }
+
+    #[test]
+    fn a_document_of_another_schema_is_refused() {
+        let v = serde_json::json!({"schema": "post/v1", "items": []});
+        assert!(parse::<Paged<Post>>(&v, schema::POST_LIST)
+            .unwrap_err()
+            .contains("expected post-list/v1"));
+        let bad = serde_json::json!({"schema": "post-list/v1", "items": [{"id": 1}]});
+        assert!(parse::<Paged<Post>>(&bad, schema::POST_LIST).is_err());
+    }
+}

@@ -1,0 +1,37 @@
+[package]
+name = "creator-portal"
+version = "0.1.0"
+edition = "2021"
+# pk-cli-* use File::lock (1.89); the portal's own locks do too.
+rust-version = "1.89"
+license = "AGPL-3.0-only"
+description = "A local web portal over your posts on several social platforms: what went out, how it is received over time, and the comments waiting for an answer, read through each platform's own command-line tool."
+repository = "https://github.com/piekstra/creator-portal"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "creator-portal"
+path = "src/main.rs"
+
+[dependencies]
+# Every pk-cli-* on one cli-common tag.
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.46.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.46.0" }
+pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.46.0" }
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tiny_http = "0.12"
+jiff = "0.2"
+saphyr = "0.4"
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"

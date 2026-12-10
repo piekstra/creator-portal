@@ -1,0 +1,383 @@
+//! Running a platform CLI: one call, bounded in time, read as one JSON
+//! document. The portal holds no platform credential; each CLI signs in and
+//! renews its own tokens (under its own refresh lock, cli-common §1.7).
+//!
+//! Every call the portal makes to a platform goes through [`PlatformLock`],
+//! one lock file per platform, so the portal's own snapshots and replies on
+//! one platform run one at a time, and a reply waits for at most that one
+//! platform's call. The wait is bounded and ends in a "busy" the views show.
+
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use pk_cli_core::CliError;
+use serde_json::Value;
+
+use crate::config::PlatformCfg;
+use crate::paths;
+
+/// What one CLI call came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// Exit 0 with one JSON document on stdout.
+    Ok(Value),
+    /// A nonzero exit: the code, and the message from the CLI's `--json`
+    /// error document or the last line of stderr.
+    Failed {
+        code: i32,
+        message: String,
+        remedy: Option<String>,
+    },
+    /// No answer within the time allowed; the process was stopped.
+    TimedOut(Duration),
+    /// The program is not installed (or not on `PATH`).
+    Missing(String),
+    /// Exit 0, but stdout was not one JSON document.
+    BadOutput(String),
+}
+
+impl Outcome {
+    /// Exit 3: the platform's sign-in needs renewing, by a person.
+    pub fn needs_signin(&self) -> bool {
+        matches!(self, Outcome::Failed { code: 3, .. })
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Outcome::Ok(_) => "ok".into(),
+            Outcome::Failed {
+                code,
+                message,
+                remedy,
+            } => match remedy {
+                Some(r) => format!("exit {code}: {message} ({r})"),
+                None => format!("exit {code}: {message}"),
+            },
+            Outcome::TimedOut(d) => format!("no answer in {} s; stopped", d.as_secs()),
+            Outcome::Missing(p) => format!("{p} is not installed"),
+            Outcome::BadOutput(m) => format!("output was not a JSON document: {m}"),
+        }
+    }
+}
+
+/// Find `program` the way a shell would: as given when it has a slash,
+/// otherwise in `PATH` and nowhere else, so a narrowed `PATH` (a test, the
+/// smoke run) keeps the real tools out of reach. The launchd job sets a
+/// `PATH` that includes `~/.cargo/bin`, where the family's tools install.
+pub fn resolve(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let p = paths::expand(program);
+        return p.is_file().then_some(p);
+    }
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.into_iter()
+        .map(|d| d.join(program))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// The arguments for one profile command on `platform`: the prefix, the
+/// command, `--json`, the platform's own arguments, then `--` and the
+/// positionals, so a comment that starts with `-` is never read as a flag.
+pub fn argv(
+    platform: &PlatformCfg,
+    command: &[&str],
+    flags: &[&str],
+    positionals: &[&str],
+) -> Vec<String> {
+    let mut a: Vec<String> = platform.prefix.clone();
+    a.extend(command.iter().map(|s| s.to_string()));
+    a.push("--json".into());
+    a.extend(platform.args.iter().cloned());
+    a.extend(flags.iter().map(|s| s.to_string()));
+    if !positionals.is_empty() {
+        a.push("--".into());
+        a.extend(positionals.iter().map(|s| s.to_string()));
+    }
+    a
+}
+
+/// Run `program args`, waiting at most `timeout`. Stdin is closed, so a CLI
+/// that would prompt sees no terminal and refuses (exit 6) instead of
+/// waiting for an answer nobody gives.
+pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("NO_COLOR", "1")
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Outcome::Missing(program.display().to_string())
+        }
+        Err(e) => {
+            return Outcome::Failed {
+                code: -1,
+                message: format!("could not start: {e}"),
+                remedy: None,
+            }
+        }
+    };
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => break None,
+        }
+    };
+    let stdout = out.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err.and_then(|h| h.join().ok()).unwrap_or_default();
+    let Some(status) = status else {
+        return Outcome::TimedOut(timeout);
+    };
+    let doc: Option<Value> = serde_json::from_str(stdout.trim()).ok();
+    match status.code() {
+        Some(0) => match doc {
+            Some(v) => Outcome::Ok(v),
+            None => Outcome::BadOutput(first_line(&stdout)),
+        },
+        code => {
+            let err = doc.as_ref().and_then(|d| d.get("error"));
+            let message = err
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| last_line(&stderr));
+            let remedy = err
+                .and_then(|e| e.get("remedy"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Outcome::Failed {
+                code: code.unwrap_or(-1),
+                message,
+                remedy,
+            }
+        }
+    }
+}
+
+fn drain<R: Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+fn first_line(s: &str) -> String {
+    s.lines()
+        .next()
+        .unwrap_or("(empty)")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+fn last_line(s: &str) -> String {
+    s.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no message")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// The portal's lock on one platform's calls: an exclusive advisory lock on
+/// `<data>/locks/<platform>.lock`, released when dropped.
+pub struct PlatformLock {
+    _file: File,
+}
+
+impl PlatformLock {
+    /// Wait up to `wait` for the lock; `Ok(None)` when it stayed taken.
+    pub fn acquire(data: &Path, platform: &str, wait: Duration) -> Result<Option<Self>, CliError> {
+        let dir = paths::locks(data);
+        paths::ensure_private_dir(&dir)?;
+        let path = dir.join(format!("{}.lock", safe_name(platform)));
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| CliError::Other(format!("cannot open {}: {e}", path.display())))?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(PlatformLock { _file: file })),
+                Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(CliError::Other(format!(
+                        "cannot lock {}: {e}",
+                        path.display()
+                    )))
+                }
+            }
+        }
+    }
+}
+
+/// A platform name as a file name: letters, digits, `-` and `_` only.
+pub fn safe_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The code-signing hash of a binary (macOS), so a scheduled run can tell a
+/// new build, whose first keychain read raises a dialog, from the one a
+/// person already allowed.
+pub fn cdhash(program: &Path) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = Command::new("/usr/bin/codesign")
+        .args(["-dvvv"])
+        .arg(program)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .find_map(|l| l.strip_prefix("CDHash=").map(str::to_string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn positionals_follow_a_double_dash() {
+        let p = PlatformCfg {
+            name: "instagram".into(),
+            program: "meta".into(),
+            prefix: vec![],
+            args: vec!["--platform".into(), "instagram".into()],
+            legacy: None,
+            disabled: false,
+        };
+        let a = argv(
+            &p,
+            &["comments", "reply"],
+            &["--dry-run"],
+            &["1", "2", "-- hi"],
+        );
+        assert_eq!(
+            a,
+            [
+                "comments",
+                "reply",
+                "--json",
+                "--platform",
+                "instagram",
+                "--dry-run",
+                "--",
+                "1",
+                "2",
+                "-- hi"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_reads_one_document_or_says_why_not() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = script(d.path(), "ok", r#"echo '{"schema":"x/v1"}'"#);
+        assert_eq!(
+            run(&ok, &[], Duration::from_secs(5)),
+            Outcome::Ok(serde_json::json!({"schema": "x/v1"}))
+        );
+        let auth = script(
+            d.path(),
+            "auth",
+            r#"echo '{"error":{"code":"auth","message":"signed out","remedy":"run x auth login"}}'; exit 3"#,
+        );
+        let o = run(&auth, &[], Duration::from_secs(5));
+        assert!(o.needs_signin());
+        assert_eq!(o.describe(), "exit 3: signed out (run x auth login)");
+        let noise = script(d.path(), "noise", "echo hello");
+        assert!(matches!(
+            run(&noise, &[], Duration::from_secs(5)),
+            Outcome::BadOutput(_)
+        ));
+        let slow = script(d.path(), "slow", "sleep 5");
+        assert!(matches!(
+            run(&slow, &[], Duration::from_millis(200)),
+            Outcome::TimedOut(_)
+        ));
+        assert!(matches!(
+            run(&d.path().join("absent"), &[], Duration::from_secs(1)),
+            Outcome::Missing(_)
+        ));
+    }
+
+    #[test]
+    fn the_lock_is_one_at_a_time_and_waits_a_bounded_time() {
+        let d = tempfile::tempdir().unwrap();
+        let held = PlatformLock::acquire(d.path(), "divoom", Duration::ZERO).unwrap();
+        assert!(held.is_some());
+        let start = Instant::now();
+        assert!(
+            PlatformLock::acquire(d.path(), "divoom", Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert!(PlatformLock::acquire(d.path(), "tiktok", Duration::ZERO)
+            .unwrap()
+            .is_some());
+        drop(held);
+        assert!(PlatformLock::acquire(d.path(), "divoom", Duration::ZERO)
+            .unwrap()
+            .is_some());
+    }
+}

@@ -1,0 +1,553 @@
+//! `serve`: the portal's page and its JSON routes, on 127.0.0.1 only.
+//!
+//! Any page open in the owner's browser can send requests to a localhost
+//! port, so every request is checked before it is read:
+//!
+//! - the `Host` header must name this listener (`127.0.0.1:<port>` or
+//!   `localhost:<port>`), which defeats DNS rebinding;
+//! - every `/api/` route needs the `X-Portal-Secret` header, a value made at
+//!   each launch and written only into the page this server serves, which no
+//!   other origin can read; a cross-site `<img>` or form cannot set a header;
+//! - a request that changes anything is a `POST` with JSON, an `Origin` of
+//!   this listener and the secret; replies need `serve --writes` on top;
+//! - the page runs under a strict Content-Security-Policy, and renders
+//!   comment text (other people's words) as text, never as markup.
+//!
+//! A reply is sent only for an action the person previewed: the preview
+//! returns a single-use token bound to the exact platform, post, comment,
+//! text and like, and the send needs it.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pk_cli_core::CliError;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+use crate::config::Config;
+use crate::inbox::{self, Action};
+use crate::snapshot;
+use crate::store::Store;
+use crate::views;
+
+const INDEX: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const CHARTS_JS: &str = include_str!("../web/charts.js");
+const APP_CSS: &str = include_str!("../web/app.css");
+
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+                   connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// How long a previewed reply may wait for its send.
+const CONFIRM_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_BODY: u64 = 64 * 1024;
+
+pub struct Options {
+    pub port: u16,
+    pub writes: bool,
+    pub config_path: Option<String>,
+}
+
+struct State {
+    secret: String,
+    port: u16,
+    writes: bool,
+    config_path: Option<String>,
+    data: std::path::PathBuf,
+    /// Previewed replies waiting for the person's confirmation.
+    pending: Mutex<HashMap<String, (Action, Instant)>>,
+}
+
+pub fn random_hex(bytes: usize) -> Result<String, CliError> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf)
+        .map_err(|e| CliError::Other(format!("no randomness from the OS: {e}")))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Bind, print the address, and serve until stopped.
+pub fn serve(opts: Options, on_ready: impl FnOnce(&str)) -> Result<(), CliError> {
+    let data = crate::paths::ensure_data_dir()?;
+    Store::open(&data)?;
+    let server = Server::http(("127.0.0.1", opts.port))
+        .map_err(|e| CliError::Other(format!("cannot listen on 127.0.0.1:{}: {e}", opts.port)))?;
+    let port = server
+        .server_addr()
+        .to_ip()
+        .map(|a| a.port())
+        .unwrap_or(opts.port);
+    let state = Arc::new(State {
+        secret: random_hex(32)?,
+        port,
+        writes: opts.writes,
+        config_path: opts.config_path,
+        data,
+        pending: Mutex::new(HashMap::new()),
+    });
+    on_ready(&format!("http://127.0.0.1:{port}/"));
+    for req in server.incoming_requests() {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || handle(&state, req));
+    }
+    Ok(())
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
+}
+
+fn respond(req: Request, status: u16, content_type: &str, body: String) {
+    let resp = Response::from_string(body)
+        .with_status_code(status)
+        .with_header(header("Content-Type", content_type))
+        .with_header(header("Content-Security-Policy", CSP))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Referrer-Policy", "no-referrer"))
+        .with_header(header("X-Frame-Options", "DENY"))
+        .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
+        .with_header(header("Cache-Control", "no-store"));
+    let _ = req.respond(resp);
+}
+
+fn json_reply(req: Request, status: u16, v: &Value) {
+    respond(
+        req,
+        status,
+        "application/json; charset=utf-8",
+        v.to_string(),
+    );
+}
+
+fn refuse(req: Request, status: u16, state: &str, detail: &str) {
+    json_reply(
+        req,
+        status,
+        &json!({"error": {"state": state, "detail": detail}}),
+    );
+}
+
+fn get_header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.equiv(name))
+        .map(|h| h.value.as_str())
+}
+
+/// Constant-time comparison, so the secret cannot be guessed byte by byte.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+/// The parts of a request [`gate`] looks at.
+#[derive(Debug, Clone, Copy)]
+pub struct Incoming<'a> {
+    pub method: &'a Method,
+    pub path: &'a str,
+    pub host: Option<&'a str>,
+    pub origin: Option<&'a str>,
+    pub secret: Option<&'a str>,
+    pub fetch_site: Option<&'a str>,
+}
+
+/// The request names this listener, and (for the API) carries the secret,
+/// and (for a change) comes from this origin. `None` when it passes.
+pub fn gate(r: &Incoming, port: u16, expected_secret: &str) -> Option<(u16, &'static str)> {
+    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    if !r.host.is_some_and(|h| hosts.iter().any(|ok| ok == h)) {
+        return Some((421, "this listener answers only to 127.0.0.1 and localhost"));
+    }
+    if r.fetch_site.is_some_and(|s| s == "cross-site") {
+        return Some((403, "cross-site requests are refused"));
+    }
+    if r.path.starts_with("/api/") && !r.secret.is_some_and(|s| same(s, expected_secret)) {
+        return Some((403, "missing or wrong portal secret"));
+    }
+    if *r.method != Method::Get {
+        let origins = [
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ];
+        if !r.origin.is_some_and(|o| origins.iter().any(|ok| ok == o)) {
+            return Some((403, "a change needs this page's own Origin"));
+        }
+    }
+    None
+}
+
+fn handle(state: &State, mut req: Request) {
+    let method = req.method().clone();
+    let url = req.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+    let path = path.to_string();
+    let incoming = Incoming {
+        method: &method,
+        path: &path,
+        host: get_header(&req, "Host"),
+        origin: get_header(&req, "Origin"),
+        secret: get_header(&req, "X-Portal-Secret"),
+        fetch_site: get_header(&req, "Sec-Fetch-Site"),
+    };
+    if let Some((status, why)) = gate(&incoming, state.port, &state.secret) {
+        return refuse(req, status, "refused", why);
+    }
+    let q = parse_query(query);
+    match (method, path.as_str()) {
+        (Method::Get, "/") => {
+            let page = INDEX
+                .replace("{{SECRET}}", &state.secret)
+                .replace("{{WRITES}}", if state.writes { "on" } else { "off" });
+            respond(req, 200, "text/html; charset=utf-8", page)
+        }
+        (Method::Get, "/app.js") => {
+            respond(req, 200, "text/javascript; charset=utf-8", APP_JS.into())
+        }
+        (Method::Get, "/charts.js") => {
+            respond(req, 200, "text/javascript; charset=utf-8", CHARTS_JS.into())
+        }
+        (Method::Get, "/app.css") => respond(req, 200, "text/css; charset=utf-8", APP_CSS.into()),
+        (Method::Get, p) if p.starts_with("/api/") => {
+            let result = get_api(state, p, &q);
+            match result {
+                Ok(v) => json_reply(req, 200, &v),
+                Err(e) => refuse(req, 500, "failed", &e.to_string()),
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/") => {
+            let is_json =
+                get_header(&req, "Content-Type").is_some_and(|c| c.starts_with("application/json"));
+            if !is_json {
+                return refuse(req, 415, "refused", "a change is sent as application/json");
+            }
+            let mut body = String::new();
+            if req
+                .as_reader()
+                .take(MAX_BODY)
+                .read_to_string(&mut body)
+                .is_err()
+            {
+                return refuse(req, 400, "refused", "the body is not UTF-8 text");
+            }
+            let body: Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return refuse(req, 400, "refused", "the body is not JSON"),
+            };
+            let (status, v) = post_api(state, p, body);
+            json_reply(req, status, &v)
+        }
+        _ => refuse(req, 404, "not_found", "no such page"),
+    }
+}
+
+fn parse_query(q: &str) -> HashMap<String, String> {
+    q.split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (decode(k), decode(v)))
+        .collect()
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    Some(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn config(state: &State) -> Result<Config, CliError> {
+    crate::config::load(state.config_path.as_deref())
+}
+
+fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Value, CliError> {
+    let cfg = config(state)?;
+    let store = Store::open(&state.data)?;
+    let v = match path {
+        "/api/status" => json!({
+            "writes": state.writes,
+            "data_dir": state.data.display().to_string(),
+            "platforms": views::status(&cfg, &store)?,
+        }),
+        "/api/content" => {
+            serde_json::to_value(views::content(&store, &views::records(&cfg, &store)?)?).unwrap()
+        }
+        "/api/reception" => {
+            let days = q.get("days").and_then(|d| d.parse().ok()).unwrap_or(30);
+            serde_json::to_value(views::reception(
+                &cfg,
+                &store,
+                &views::records(&cfg, &store)?,
+                days,
+            )?)
+            .unwrap()
+        }
+        "/api/history" => {
+            let (Some(p), Some(id)) = (q.get("platform"), q.get("post")) else {
+                return Err(CliError::Usage("history needs platform and post".into()));
+            };
+            json!({"platform": p, "post": id, "points": views::history(&store, p, id)?})
+        }
+        "/api/calendar" => {
+            let from = q
+                .get("from")
+                .cloned()
+                .unwrap_or_else(|| "0000-01-01".into());
+            let to = q.get("to").cloned().unwrap_or_else(|| "9999-12-31".into());
+            serde_json::to_value(views::calendar(
+                &store,
+                &views::records(&cfg, &store)?,
+                &from,
+                &to,
+            )?)
+            .unwrap()
+        }
+        "/api/inbox" => {
+            drop(store);
+            let inbox = inbox::read(&cfg, &state.data, &[]);
+            let store = Store::open(&state.data)?;
+            json!({
+                "inbox": inbox,
+                "replies": store.reply_log(50)?,
+                "watcher": crate::watcher::read(&cfg),
+            })
+        }
+        _ => return Err(CliError::NotFound(path.to_string())),
+    };
+    Ok(v)
+}
+
+#[derive(Deserialize)]
+struct Confirm {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct LinkBody {
+    platform: String,
+    post_id: String,
+    design: Option<String>,
+}
+
+fn post_api(state: &State, path: &str, body: Value) -> (u16, Value) {
+    let err =
+        |status: u16, st: &str, d: String| (status, json!({"error": {"state": st, "detail": d}}));
+    let cfg = match config(state) {
+        Ok(c) => c,
+        Err(e) => return err(500, "failed", e.to_string()),
+    };
+    let mut store = match Store::open(&state.data) {
+        Ok(s) => s,
+        Err(e) => return err(500, "failed", e.to_string()),
+    };
+    match path {
+        "/api/snapshot" => {
+            let opts = snapshot::Options {
+                scheduled: false,
+                again: true,
+                only: vec![],
+            };
+            match snapshot::run(&cfg, &mut store, &opts) {
+                Ok(r) => (200, serde_json::to_value(r).unwrap()),
+                Err(e) => err(500, "failed", e.to_string()),
+            }
+        }
+        "/api/reply/preview" => {
+            let a: Action = match serde_json::from_value(body) {
+                Ok(a) => a,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            match inbox::preview(&cfg, &store, &a) {
+                Ok(p) => {
+                    let token = match random_hex(16) {
+                        Ok(t) => t,
+                        Err(e) => return err(500, "failed", e.to_string()),
+                    };
+                    let mut pending = state.pending.lock().unwrap();
+                    pending.retain(|_, (_, at)| at.elapsed() < CONFIRM_TTL);
+                    pending.insert(token.clone(), (a, Instant::now()));
+                    (
+                        200,
+                        json!({"preview": p, "token": token, "writes": state.writes}),
+                    )
+                }
+                Err(r) => (409, json!({"error": r})),
+            }
+        }
+        "/api/reply/send" => {
+            if !state.writes {
+                return err(403, "read_only", "the portal is read-only: start it with `creator-portal serve --writes` to reply".into());
+            }
+            let c: Confirm = match serde_json::from_value(body) {
+                Ok(c) => c,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            let taken = state.pending.lock().unwrap().remove(&c.token);
+            let Some((a, at)) = taken else {
+                return err(
+                    409,
+                    "expired",
+                    "preview the reply again: this confirmation is unknown or already used".into(),
+                );
+            };
+            if at.elapsed() >= CONFIRM_TTL {
+                return err(
+                    409,
+                    "expired",
+                    "the preview is over ten minutes old: preview it again".into(),
+                );
+            }
+            match inbox::send(&cfg, &store, &a) {
+                Ok(s) => (200, serde_json::to_value(s).unwrap()),
+                Err(r) => (409, json!({"error": r})),
+            }
+        }
+        "/api/link" => {
+            if !state.writes {
+                return err(
+                    403,
+                    "read_only",
+                    "the portal is read-only: start it with `serve --writes` to link posts".into(),
+                );
+            }
+            let l: LinkBody = match serde_json::from_value(body) {
+                Ok(l) => l,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            match store.link(
+                &l.platform,
+                &l.post_id,
+                l.design.as_deref().filter(|d| !d.is_empty()),
+            ) {
+                Ok(()) => (200, json!({"linked": l.design})),
+                Err(e) => err(500, "failed", e.to_string()),
+            }
+        }
+        _ => err(404, "not_found", "no such route".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: &str = "s3cret";
+
+    fn req<'a>(
+        m: &'a Method,
+        path: &'a str,
+        host: Option<&'a str>,
+        origin: Option<&'a str>,
+        secret: Option<&'a str>,
+    ) -> Incoming<'a> {
+        Incoming {
+            method: m,
+            path,
+            host,
+            origin,
+            secret,
+            fetch_site: None,
+        }
+    }
+
+    fn g(
+        m: Method,
+        path: &str,
+        host: &str,
+        origin: Option<&str>,
+        secret: Option<&str>,
+    ) -> Option<u16> {
+        gate(&req(&m, path, Some(host), origin, secret), 8765, S).map(|(s, _)| s)
+    }
+
+    #[test]
+    fn only_this_listener_s_host_is_answered() {
+        assert_eq!(g(Method::Get, "/", "127.0.0.1:8765", None, None), None);
+        assert_eq!(g(Method::Get, "/", "localhost:8765", None, None), None);
+        assert_eq!(
+            g(Method::Get, "/", "evil.example:8765", None, None),
+            Some(421)
+        );
+        assert_eq!(g(Method::Get, "/", "127.0.0.1:9999", None, None), Some(421));
+        assert_eq!(
+            gate(&req(&Method::Get, "/", None, None, None), 8765, S).map(|x| x.0),
+            Some(421)
+        );
+    }
+
+    #[test]
+    fn the_api_needs_the_secret_and_a_change_needs_this_origin() {
+        let local = "127.0.0.1:8765";
+        assert_eq!(g(Method::Get, "/api/status", local, None, None), Some(403));
+        assert_eq!(
+            g(Method::Get, "/api/status", local, None, Some("guess")),
+            Some(403)
+        );
+        assert_eq!(g(Method::Get, "/api/status", local, None, Some(S)), None);
+        assert_eq!(
+            g(Method::Post, "/api/snapshot", local, None, Some(S)),
+            Some(403)
+        );
+        assert_eq!(
+            g(
+                Method::Post,
+                "/api/snapshot",
+                local,
+                Some("https://evil.example"),
+                Some(S)
+            ),
+            Some(403)
+        );
+        assert_eq!(
+            g(
+                Method::Post,
+                "/api/snapshot",
+                local,
+                Some("http://127.0.0.1:8765"),
+                Some(S)
+            ),
+            None
+        );
+        let cross = Incoming {
+            fetch_site: Some("cross-site"),
+            ..req(&Method::Get, "/api/status", Some(local), None, Some(S))
+        };
+        assert_eq!(gate(&cross, 8765, S).map(|x| x.0), Some(403));
+    }
+
+    #[test]
+    fn query_values_decode() {
+        let q = parse_query("platform=divoom&post=12%2034&x=a+b&bad=%zz&odd=%e9%&wide=%é");
+        assert_eq!(q["post"], "12 34");
+        assert_eq!(q["x"], "a b");
+        assert_eq!(q["bad"], "%zz");
+        assert_eq!(
+            q["odd"], "\u{fffd}%",
+            "a byte that is not UTF-8 is replaced, a lone % kept"
+        );
+        assert_eq!(
+            q["wide"], "%\u{e9}",
+            "a % before a multi-byte character does not split it"
+        );
+    }
+}

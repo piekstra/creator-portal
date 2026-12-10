@@ -1,0 +1,793 @@
+//! creator-portal: a local web portal for a creator's posts across social
+//! platforms, read through each platform's command-line tool.
+
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
+use pk_cli_core::info::{AuthInfo, CliInfo};
+use pk_cli_core::{confirm, output, CliError, CommonArgs};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+mod config;
+mod import;
+mod inbox;
+mod paths;
+mod plan;
+mod platforms;
+mod runner;
+mod schedule;
+mod server;
+mod snapshot;
+mod store;
+mod views;
+mod watcher;
+
+use config::{Config, LedgerCfg};
+use store::Store;
+
+const BIN: &str = "creator-portal";
+const REPO: &str = "piekstra/creator-portal";
+
+/// A local web portal for a creator's posts, comments and followers across
+/// Divoom, Instagram, Facebook, Threads, TikTok and YouTube, read through
+/// each platform's own command-line tool. It holds no platform credentials.
+#[derive(Parser, Debug)]
+#[command(name = BIN, version, long_version = pk_cli_core::version!(), about, long_about = None)]
+struct Cli {
+    #[command(flatten)]
+    common: CommonArgs,
+
+    /// Read settings from this file instead of the default.
+    #[arg(
+        long,
+        global = true,
+        env = "CREATOR_PORTAL_CONFIG",
+        value_name = "PATH"
+    )]
+    config: Option<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Serve the portal on 127.0.0.1, read-only unless --writes.
+    Serve(ServeArgs),
+    /// Read every platform now and store this hour's counts.
+    Snapshot(SnapshotArgs),
+    /// Each platform's state: last snapshot, its age, holds, sign-in.
+    Status,
+    /// Each design with every post of it and its newest counts.
+    Designs,
+    /// Every stored post with its newest counts.
+    Posts {
+        /// Only this platform.
+        #[arg(long)]
+        platform: Option<String>,
+        /// Only posts no record joins to a design.
+        #[arg(long)]
+        unjoined: bool,
+    },
+    /// One post's counts at every hour, with gaps where none was stored.
+    History { platform: String, post: String },
+    /// Totals over time per platform, followers, series and posting hour.
+    Reception {
+        /// How many days back (1-800).
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+    },
+    /// The plan's calendar against what went out.
+    Calendar {
+        /// First date, YYYY-MM-DD.
+        #[arg(long, value_parser = date)]
+        from: Option<String>,
+        /// Last date, YYYY-MM-DD.
+        #[arg(long, value_parser = date)]
+        to: Option<String>,
+    },
+    /// Comments waiting for an answer, read fresh from each platform.
+    Inbox {
+        /// Only this platform (repeatable).
+        #[arg(long = "platform")]
+        platforms: Vec<String>,
+    },
+    /// Reply to a comment: re-reads its thread, shows the platform tool's
+    /// dry run, and sends once confirmed (--force when not interactive).
+    Reply(ReplyArgs),
+    /// Join a post to a design by hand (or --remove the join).
+    Link {
+        platform: String,
+        post: String,
+        /// The design's slug.
+        design: Option<String>,
+        /// Remove the hand-made join.
+        #[arg(long, conflicts_with = "design")]
+        remove: bool,
+    },
+    /// Lift a platform's hold so scheduled snapshots call it again.
+    Release { platform: String },
+    /// Copy the snapshot store to the backups folder now.
+    Backup,
+    /// The hourly snapshot job (launchd).
+    #[command(subcommand)]
+    Schedule(ScheduleCmd),
+    /// Non-secret settings.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+    /// Publish ledgers: files naming which post is which design.
+    #[command(subcommand)]
+    Ledger(LedgerCmd),
+    /// Print a shell completion script.
+    Completions { shell: Shell },
+    /// Machine-readable capability discovery (cli-info/v1).
+    Info,
+}
+
+#[derive(clap::Args, Debug)]
+struct ServeArgs {
+    /// Port on 127.0.0.1 (default from the config, else 8765; 0 picks one).
+    #[arg(long)]
+    port: Option<u16>,
+    /// Allow replies and links from the page.
+    #[arg(long)]
+    writes: bool,
+    /// Open the page in the default browser.
+    #[arg(long)]
+    open: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct SnapshotArgs {
+    /// Run as the scheduled job: never call a platform held for a person or
+    /// a CLI build that has not run at the screen.
+    #[arg(long)]
+    scheduled: bool,
+    /// Read again even when this hour is already stored (counts already
+    /// stored for the hour are kept).
+    #[arg(long)]
+    again: bool,
+    /// Only this platform (repeatable).
+    #[arg(long = "platform")]
+    platforms: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+struct ReplyArgs {
+    platform: String,
+    post: String,
+    comment: String,
+    text: String,
+    /// Like the comment as well.
+    #[arg(long)]
+    like: bool,
+    /// Show the platform tool's dry run and stop.
+    #[arg(long, conflicts_with = "force")]
+    dry_run: bool,
+    /// Send without asking (required when not interactive).
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum ScheduleCmd {
+    /// Install and load the hourly job.
+    Install,
+    /// Unload and remove the job.
+    Remove,
+    /// Whether the job is installed and loaded.
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    /// Print the settings, defaults filled in.
+    Show,
+    /// Print the settings file's path.
+    Path,
+    /// Set a key (an empty value clears it).
+    Set { key: String, value: String },
+}
+
+#[derive(Subcommand, Debug)]
+enum LedgerCmd {
+    /// List the configured ledgers.
+    List,
+    /// Add a ledger: a JSON file whose top-level keys are design slugs.
+    Add {
+        path: String,
+        /// The platform its ids are on.
+        #[arg(long)]
+        platform: String,
+        /// The key holding a post id, at any depth under a design.
+        #[arg(long)]
+        id_key: String,
+    },
+    /// Remove a ledger.
+    Remove { path: String },
+}
+
+fn date(s: &str) -> Result<String, String> {
+    s.parse::<jiff::civil::Date>()
+        .map(|d| d.to_string())
+        .map_err(|_| format!("{s} is not a YYYY-MM-DD date"))
+}
+
+fn main() {
+    let cli = Cli::parse();
+    // Output piped into `head` ends quietly instead of panicking in
+    // println!. Not for `serve`: there an ignored SIGPIPE is what turns a
+    // browser closing its socket mid-response into an error, not an exit.
+    #[cfg(unix)]
+    if !matches!(cli.command, Command::Serve(_)) {
+        // SAFETY: called before any thread starts; it only resets the
+        // disposition Rust's runtime set for SIGPIPE back to the default.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
+    if let Err(e) = run(&cli) {
+        std::process::exit(output::fail(&e, cli.common.json));
+    }
+}
+
+fn to_value<T: Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).expect("the portal's documents serialize")
+}
+
+fn open_store() -> Result<Store, CliError> {
+    Store::open(&paths::ensure_data_dir()?)
+}
+
+fn run(cli: &Cli) -> Result<(), CliError> {
+    let json_mode = cli.common.json;
+    let cfg_path = cli.config.as_deref();
+    match &cli.command {
+        Command::Serve(a) => {
+            let cfg = config::load(cfg_path)?;
+            let opts = server::Options {
+                port: a.port.unwrap_or(cfg.port()),
+                writes: a.writes,
+                config_path: cli.config.clone(),
+            };
+            let (open, writes) = (a.open, a.writes);
+            server::serve(opts, |url| {
+                if json_mode {
+                    output::json(&output::tagged(
+                        "creator-portal-serve",
+                        json!({"url": url, "writes": writes}),
+                    ));
+                } else {
+                    eprintln!(
+                        "creator-portal on {url} ({}); Ctrl-C stops it",
+                        if writes { "writes on" } else { "read-only" }
+                    );
+                }
+                if open {
+                    let _ = std::process::Command::new("open").arg(url).status();
+                }
+            })
+        }
+        Command::Snapshot(a) => {
+            let cfg = config::load(cfg_path)?;
+            for p in &a.platforms {
+                cfg.platform(p)?;
+            }
+            let mut store = open_store()?;
+            let opts = snapshot::Options {
+                scheduled: a.scheduled,
+                again: a.again,
+                only: a.platforms.clone(),
+            };
+            let r = snapshot::run(&cfg, &mut store, &opts)?;
+            output::emit(json_mode, "creator-portal-snapshot", to_value(&r), |_| {
+                println!("hour {}", r.hour);
+                let rows: Vec<Value> = r
+                    .platforms
+                    .iter()
+                    .map(|p| {
+                        json!({"platform": p.platform, "state": p.state, "posts": p.posts,
+                               "detail": p.detail.clone().unwrap_or_else(|| p.warnings.join("; "))})
+                    })
+                    .collect();
+                output::table(&rows);
+                if let Some(i) = &r.imported {
+                    if i.lines > 0 {
+                        println!(
+                            "imported {} lines of {} ({} hourly counts)",
+                            i.lines, i.path, i.counts
+                        );
+                    }
+                }
+                if let Some(e) = &r.import_error {
+                    eprintln!("warning: counts log not imported: {e}");
+                }
+                if let Some(b) = &r.backup {
+                    println!("backup: {b}");
+                }
+            });
+            Ok(())
+        }
+        Command::Status => {
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let st = views::status(&cfg, &store)?;
+            let sched = schedule::status().ok();
+            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "platforms": st});
+            output::emit(json_mode, "creator-portal-status", doc, |_| {
+                println!("data: {}", store.dir.display());
+                if let Some(s) = &sched {
+                    let state = if s.loaded {
+                        "loaded, hourly"
+                    } else if s.installed {
+                        "installed, not loaded"
+                    } else {
+                        "not installed"
+                    };
+                    println!("schedule: {state}");
+                }
+                let rows: Vec<Value> = st
+                    .iter()
+                    .map(|p| json!({"platform": p.platform, "state": p.state, "last_ok": p.last_ok, "detail": p.detail}))
+                    .collect();
+                output::table(&rows);
+            });
+            Ok(())
+        }
+        Command::Designs => {
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let c = views::content(&store, &views::records(&cfg, &store)?)?;
+            output::emit(json_mode, "creator-portal-designs", to_value(&c), |_| {
+                for w in &c.warnings {
+                    eprintln!("warning: {w}");
+                }
+                for d in &c.designs {
+                    let series = d
+                        .series_title
+                        .as_deref()
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
+                    println!("{}{series}", d.title);
+                    for p in &d.posts {
+                        println!("  {}", post_line(p));
+                    }
+                }
+                if !c.unjoined.is_empty() {
+                    println!(
+                        "not joined to a design: {} posts (`creator-portal posts --unjoined`)",
+                        c.unjoined.len()
+                    );
+                }
+            });
+            Ok(())
+        }
+        Command::Posts { platform, unjoined } => {
+            let cfg = config::load(cfg_path)?;
+            if let Some(p) = platform {
+                cfg.platform(p)?;
+            }
+            let store = open_store()?;
+            let posts: Vec<views::PostRow> = views::posts(&store, &views::records(&cfg, &store)?)?
+                .into_iter()
+                .filter(|p| platform.as_ref().is_none_or(|x| *x == p.platform))
+                .filter(|p| !unjoined || p.design.is_none())
+                .collect();
+            output::emit(
+                json_mode,
+                "creator-portal-posts",
+                json!({"items": posts}),
+                |_| {
+                    for p in &posts {
+                        println!("{}", post_line(p));
+                    }
+                },
+            );
+            Ok(())
+        }
+        Command::History { platform, post } => {
+            let store = open_store()?;
+            let points = views::history(&store, platform, post)?;
+            if points.is_empty() {
+                return Err(CliError::NotFound(format!(
+                    "no stored counts for {platform} post {post}"
+                )));
+            }
+            let doc = json!({"platform": platform, "post": post, "points": points});
+            output::emit(json_mode, "creator-portal-history", doc, |_| {
+                let rows: Vec<Value> = points
+                    .iter()
+                    .map(|p| {
+                        let c = &p.counts;
+                        json!({"hour": p.hour, "views": c.views, "likes": c.likes, "comments": c.comments,
+                               "shares": c.shares, "saves": c.saves, "stored": p.stored})
+                    })
+                    .collect();
+                output::table(&rows);
+            });
+            Ok(())
+        }
+        Command::Reception { days } => {
+            if !(1..=800).contains(days) {
+                return Err(CliError::Usage("--days must be 1-800".into()));
+            }
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let r = views::reception(&cfg, &store, &views::records(&cfg, &store)?, *days)?;
+            output::emit(json_mode, "creator-portal-reception", to_value(&r), |_| {
+                println!("since {} ({} hours)", r.since, r.hours.len());
+                let last = |l: &views::Line| l.values.iter().rev().find_map(|v| *v);
+                let rows: Vec<Value> = r
+                    .followers
+                    .iter()
+                    .map(|l| {
+                        let views = r.platform_totals["views"]
+                            .iter()
+                            .find(|x| x.key == l.key)
+                            .and_then(last);
+                        json!({"platform": l.key, "followers": last(l), "views": views})
+                    })
+                    .collect();
+                output::table(&rows);
+                for s in &r.series {
+                    let views = s.totals["views"].map_or("not reported".into(), |v| v.to_string());
+                    println!("{}: {} posts, {views} views", s.title, s.posts);
+                }
+            });
+            Ok(())
+        }
+        Command::Calendar { from, to } => {
+            let from = from.clone().unwrap_or_else(|| "0000-01-01".into());
+            let to = to.clone().unwrap_or_else(|| "9999-12-31".into());
+            if from > to {
+                return Err(CliError::Usage("--from is after --to".into()));
+            }
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let v = views::calendar(&store, &views::records(&cfg, &store)?, &from, &to)?;
+            output::emit(json_mode, "creator-portal-calendar", to_value(&v), |_| {
+                for w in &v.warnings {
+                    eprintln!("warning: {w}");
+                }
+                for e in &v.entries {
+                    println!("{}  {}", e.date, e.title);
+                    for s in &e.slots {
+                        let what = match (&s.post, &s.perhaps) {
+                            (Some(p), _) => {
+                                format!("out: {}", p.url.clone().unwrap_or_else(|| p.id.clone()))
+                            }
+                            (None, Some(p)) => format!("perhaps {} (link it)", p.id),
+                            _ => String::new(),
+                        };
+                        println!(
+                            "  {:<10} {:<16} {:<8} {what}",
+                            s.platform, s.planned_local, s.state
+                        );
+                    }
+                }
+            });
+            Ok(())
+        }
+        Command::Inbox { platforms } => {
+            let cfg = config::load(cfg_path)?;
+            for p in platforms {
+                cfg.platform(p)?;
+            }
+            let data = paths::ensure_data_dir()?;
+            Store::open(&data)?;
+            let i = inbox::read(&cfg, &data, platforms);
+            output::emit(json_mode, "creator-portal-inbox", to_value(&i), |_| {
+                for p in i.platforms.iter().filter(|p| p.state != "ok") {
+                    eprintln!(
+                        "{}: {}: {}",
+                        p.platform,
+                        p.state,
+                        p.detail.as_deref().unwrap_or("")
+                    );
+                }
+                for w in &i.unanswered {
+                    println!(
+                        "{} {} on {} by {}: {}",
+                        w.platform,
+                        w.comment_id,
+                        w.post.as_deref().unwrap_or(&w.post_id),
+                        pk_cli_social::one_line(&w.author, 40),
+                        pk_cli_social::one_line(&w.text, 100)
+                    );
+                }
+                if i.unanswered.is_empty() {
+                    println!("nothing waiting");
+                }
+            });
+            Ok(())
+        }
+        Command::Reply(a) => reply(cli, a),
+        Command::Link {
+            platform,
+            post,
+            design,
+            remove,
+        } => {
+            if design.is_none() && !remove {
+                return Err(CliError::Usage("name the design, or pass --remove".into()));
+            }
+            let cfg = config::load(cfg_path)?;
+            cfg.platform(platform)?;
+            let store = open_store()?;
+            store.link(platform, post, design.as_deref())?;
+            let doc = json!({"platform": platform, "post": post, "design": design});
+            output::emit(json_mode, "creator-portal-link", doc, |_| match design {
+                Some(d) => println!("{platform} {post} is {d}"),
+                None => println!("{platform} {post}: hand-made join removed"),
+            });
+            Ok(())
+        }
+        Command::Release { platform } => {
+            let cfg = config::load(cfg_path)?;
+            cfg.platform(platform)?;
+            let store = open_store()?;
+            let held = store.clear_hold(platform)?;
+            output::emit(
+                json_mode,
+                "creator-portal-release",
+                json!({"platform": platform, "was_held": held}),
+                |_| {
+                    println!(
+                        "{platform}: {}",
+                        if held { "hold lifted" } else { "was not held" }
+                    );
+                },
+            );
+            Ok(())
+        }
+        Command::Backup => {
+            let store = open_store()?;
+            let p = store.copy_to("manual")?;
+            output::emit(
+                json_mode,
+                "creator-portal-backup",
+                json!({"path": p.display().to_string()}),
+                |_| {
+                    println!("{}", p.display());
+                },
+            );
+            Ok(())
+        }
+        Command::Schedule(cmd) => {
+            let s = match cmd {
+                ScheduleCmd::Install => schedule::install(cfg_path)?,
+                ScheduleCmd::Remove => schedule::remove()?,
+                ScheduleCmd::Status => schedule::status()?,
+            };
+            output::emit(json_mode, "creator-portal-schedule", to_value(&s), |v| {
+                output::kv(v, 0)
+            });
+            Ok(())
+        }
+        Command::Config(cmd) => config_cmd(cli, cmd),
+        Command::Ledger(cmd) => ledger_cmd(cli, cmd),
+        Command::Completions { shell } => {
+            clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
+            Ok(())
+        }
+        Command::Info => {
+            let info = CliInfo::new(
+                BIN,
+                env!("CARGO_PKG_VERSION"),
+                &format!("https://github.com/{REPO}"),
+                AuthInfo {
+                    required: false,
+                    method: "none".into(),
+                    login_hint: None,
+                },
+                &[
+                    "serve",
+                    "snapshot",
+                    "status",
+                    "designs",
+                    "posts",
+                    "history",
+                    "reception",
+                    "calendar",
+                    "inbox",
+                    "reply",
+                    "link",
+                    "release",
+                    "backup",
+                    "schedule",
+                    "ledger",
+                ],
+            )
+            .with_build(pk_cli_core::build_info!());
+            output::json(&to_value(&info));
+            Ok(())
+        }
+    }
+}
+
+fn post_line(p: &views::PostRow) -> String {
+    let n = |v: Option<u64>| v.map_or("-".to_string(), |x| x.to_string());
+    let c = &p.counts;
+    format!(
+        "{:<10} {:<14} {:<11} views {:>6}  likes {:>5}  comments {:>4}  {}  (as of {})",
+        p.platform,
+        p.id,
+        p.published_at
+            .as_deref()
+            .map(|t| &t[..t.len().min(10)])
+            .unwrap_or("unpublished"),
+        n(c.views),
+        n(c.likes),
+        n(c.comments),
+        pk_cli_social::one_line(
+            p.title.as_deref().or(p.caption.as_deref()).unwrap_or(""),
+            40
+        ),
+        p.as_of.as_deref().unwrap_or("never"),
+    )
+}
+
+fn refusal(r: inbox::Refusal) -> CliError {
+    let msg = format!("{}: {}", r.state, r.detail);
+    match r.state.as_str() {
+        "invalid" => CliError::Usage(msg),
+        "signin" => CliError::Auth(msg),
+        "gone" => CliError::NotFound(msg),
+        "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
+        _ => CliError::Other(msg),
+    }
+}
+
+fn reply(cli: &Cli, a: &ReplyArgs) -> Result<(), CliError> {
+    let json_mode = cli.common.json;
+    let action = inbox::Action {
+        platform: a.platform.clone(),
+        post_id: a.post.clone(),
+        comment_id: a.comment.clone(),
+        text: a.text.clone(),
+        like: a.like,
+    };
+    action.check().map_err(CliError::Usage)?;
+    let cfg = config::load(cli.config.as_deref())?;
+    cfg.platform(&a.platform)?;
+    if !a.dry_run {
+        // A run that cannot ask stops before any call (exit 6).
+        confirm::require_confirmable(a.force, cli.common.interactive(), "sending a reply")?;
+    }
+    let store = open_store()?;
+    let preview = inbox::preview(&cfg, &store, &action).map_err(refusal)?;
+    if a.dry_run {
+        output::emit(
+            json_mode,
+            "creator-portal-reply-preview",
+            to_value(&preview),
+            |_| print_preview(&preview),
+        );
+        return Ok(());
+    }
+    if !json_mode {
+        print_preview(&preview);
+    }
+    confirm::gate(&cli.common, a.force, "Send this reply?")?;
+    let sent = inbox::send(&cfg, &store, &action).map_err(refusal)?;
+    output::emit(json_mode, "creator-portal-reply", to_value(&sent), |_| {
+        println!("{}: {}", sent.outcome, sent.detail);
+    });
+    if sent.outcome != "sent" {
+        // The document above is the answer; exit without a second one.
+        std::process::exit(5);
+    }
+    Ok(())
+}
+
+fn print_preview(p: &inbox::Preview) {
+    println!(
+        "{} post {} comment {}: reply {:?}{}",
+        p.action.platform,
+        p.action.post_id,
+        p.action.comment_id,
+        p.action.text,
+        if p.action.like { ", and like it" } else { "" }
+    );
+    println!(
+        "{} dry run: would reply {:?}{}",
+        p.dry_run.platform,
+        p.dry_run.text,
+        if p.dry_run.liked == Some(true) {
+            " and like the comment"
+        } else {
+            ""
+        }
+    );
+    for e in &p.earlier {
+        println!(
+            "earlier attempt {} at {}: {} {}",
+            e.id,
+            e.at,
+            e.outcome,
+            e.detail.as_deref().unwrap_or("")
+        );
+    }
+}
+
+fn config_cmd(cli: &Cli, cmd: &ConfigCmd) -> Result<(), CliError> {
+    let store = config::store(cli.config.as_deref());
+    match cmd {
+        ConfigCmd::Show => {
+            let cfg: Config = store.load()?;
+            let mut v = to_value(&cfg);
+            v["platforms"] = to_value(&cfg.platforms());
+            v["port"] = json!(cfg.port());
+            v["post_limit"] = json!(cfg.post_limit());
+            v["data_dir"] = json!(paths::data_dir()?.display().to_string());
+            output::emit(cli.common.json, "creator-portal-config", v, |v| {
+                output::kv(v, 0)
+            });
+        }
+        ConfigCmd::Path => {
+            let p = store.path()?;
+            output::emit(
+                cli.common.json,
+                "creator-portal-config-path",
+                json!({"path": p.display().to_string()}),
+                |_| println!("{}", p.display()),
+            );
+        }
+        ConfigCmd::Set { key, value } => {
+            let mut cfg: Config = store.load()?;
+            cfg.set(key, value)?;
+            store.save(&cfg)?;
+            output::emit(
+                cli.common.json,
+                "creator-portal-config",
+                to_value(&cfg),
+                |_| println!("{key} set"),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn ledger_cmd(cli: &Cli, cmd: &LedgerCmd) -> Result<(), CliError> {
+    let store = config::store(cli.config.as_deref());
+    let mut cfg: Config = store.load()?;
+    match cmd {
+        LedgerCmd::List => {}
+        LedgerCmd::Add {
+            path,
+            platform,
+            id_key,
+        } => {
+            cfg.platform(platform)?;
+            if id_key.is_empty() {
+                return Err(CliError::Usage("--id-key is empty".into()));
+            }
+            cfg.ledgers.retain(|l| l.path != *path);
+            cfg.ledgers.push(LedgerCfg {
+                path: path.clone(),
+                platform: platform.clone(),
+                id_key: id_key.clone(),
+            });
+            store.save(&cfg)?;
+        }
+        LedgerCmd::Remove { path } => {
+            let before = cfg.ledgers.len();
+            cfg.ledgers.retain(|l| l.path != *path);
+            if cfg.ledgers.len() == before {
+                return Err(CliError::NotFound(format!("no ledger {path}")));
+            }
+            store.save(&cfg)?;
+        }
+    }
+    output::emit(
+        cli.common.json,
+        "creator-portal-ledgers",
+        json!({"items": cfg.ledgers}),
+        |_| {
+            for l in &cfg.ledgers {
+                println!("{}  ({} ids under {:?})", l.path, l.platform, l.id_key);
+            }
+        },
+    );
+    Ok(())
+}

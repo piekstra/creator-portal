@@ -1,0 +1,9 @@
+{
+  "schema": "comment-reply/v1",
+  "platform": "youtube",
+  "post_id": "dummyVid001",
+  "comment_id": "UgzDummyComment01",
+  "reply_id": "UgzDummyReply01",
+  "text": "Thank you!",
+  "dry_run": false
+}

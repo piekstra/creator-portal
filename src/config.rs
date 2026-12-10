@@ -1,0 +1,251 @@
+//! The portal's settings, in `~/.config/creator-portal/config.json`
+//! (pk-cli-config). Everything about one library of content (its plan, its
+//! publish ledger, its watcher) comes from here, by path; the code knows
+//! only platforms and the `social/v1` profile.
+
+use pk_cli_config::ConfigStore;
+use pk_cli_core::CliError;
+use serde::{Deserialize, Serialize};
+
+use crate::paths::{self, APP};
+
+/// How one platform is read: the program, the arguments that come before a
+/// profile command (`pixoo community`), and those after it (`--platform
+/// instagram`, for a CLI that serves several platforms).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlatformCfg {
+    /// The profile's platform name: `divoom`, `instagram`, `facebook`,
+    /// `threads`, `tiktok`, `youtube`, or another a CLI reports.
+    pub name: String,
+    /// The program, by name on `PATH` or by absolute path.
+    pub program: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Read a CLI that predates `social/v1` through its own shapes. The one
+    /// known value is `pixoo-community`; reads only, never replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<String>,
+    /// Leave the platform out of snapshots and the inbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+}
+
+impl PlatformCfg {
+    fn new(name: &str, program: &str, prefix: &[&str], args: &[&str]) -> Self {
+        PlatformCfg {
+            name: name.into(),
+            program: program.into(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            legacy: None,
+            disabled: false,
+        }
+    }
+}
+
+/// A publish ledger: a JSON object keyed by design, whose nested objects
+/// carrying `id_key` are posts of that design on `platform`. The key of the
+/// object that holds the id names the variant (`art`, `face`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerCfg {
+    pub path: String,
+    pub platform: String,
+    pub id_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Config {
+    /// The plan directory: `calendar.yaml` (dated entries with design,
+    /// series and planned post times per platform).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers: Vec<LedgerCfg>,
+    /// An events log another watcher writes (one line per event), shown
+    /// beside the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher_log: Option<String>,
+    /// That watcher's state file (JSON with `stopped` and `last_ok`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher_state: Option<String>,
+    /// That watcher's counts log: JSON lines `{"v": 1, "at", "followers",
+    /// "posts": [{"id", "title", "posted", "likes", "comments", "views"}]}`,
+    /// imported into the store by each snapshot (history from before the
+    /// portal ran, and hours it missed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher_stats: Option<String>,
+    /// The platform the watcher watches (default `divoom`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher_platform: Option<String>,
+    /// The port `serve` listens on, on 127.0.0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// How many of the newest posts a snapshot reads per platform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_limit: Option<u32>,
+    /// Replaces the built-in platform list when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<PlatformCfg>>,
+}
+
+pub const DEFAULT_PORT: u16 = 8765;
+pub const DEFAULT_POST_LIMIT: u32 = 200;
+
+/// The keys `config set` takes.
+pub const KEYS: &str =
+    "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, port, post_limit";
+
+impl Config {
+    /// The family's CLIs for each platform, under their installed names.
+    pub fn default_platforms() -> Vec<PlatformCfg> {
+        let mut divoom = PlatformCfg::new("divoom", "pixoo", &["community"], &[]);
+        divoom.legacy = Some("pixoo-community".into());
+        vec![
+            divoom,
+            PlatformCfg::new("instagram", "meta", &[], &["--platform", "instagram"]),
+            PlatformCfg::new("facebook", "meta", &[], &["--platform", "facebook"]),
+            PlatformCfg::new("threads", "meta", &[], &["--platform", "threads"]),
+            PlatformCfg::new("tiktok", "tiktok", &[], &[]),
+            PlatformCfg::new("youtube", "youtube", &[], &[]),
+        ]
+    }
+
+    pub fn platforms(&self) -> Vec<PlatformCfg> {
+        self.platforms
+            .clone()
+            .unwrap_or_else(Self::default_platforms)
+            .into_iter()
+            .filter(|p| !p.disabled)
+            .collect()
+    }
+
+    pub fn platform(&self, name: &str) -> Result<PlatformCfg, CliError> {
+        self.platforms()
+            .into_iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| {
+                let known: Vec<String> = self.platforms().into_iter().map(|p| p.name).collect();
+                CliError::Usage(format!(
+                    "unknown platform {name}; configured: {}",
+                    known.join(", ")
+                ))
+            })
+    }
+
+    pub fn watcher_platform(&self) -> String {
+        self.watcher_platform
+            .clone()
+            .unwrap_or_else(|| "divoom".into())
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(DEFAULT_PORT)
+    }
+
+    pub fn post_limit(&self) -> u32 {
+        self.post_limit.unwrap_or(DEFAULT_POST_LIMIT)
+    }
+
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), CliError> {
+        let text = |v: &str| (!v.is_empty()).then(|| v.to_string());
+        match key {
+            "plan_dir" => self.plan_dir = text(value),
+            "watcher_log" => self.watcher_log = text(value),
+            "watcher_state" => self.watcher_state = text(value),
+            "watcher_stats" => self.watcher_stats = text(value),
+            "watcher_platform" => self.watcher_platform = text(value),
+            "port" => {
+                self.port =
+                    match value {
+                        "" => None,
+                        v => Some(v.parse().map_err(|_| {
+                            CliError::Usage(format!("port must be 1-65535, not {v}"))
+                        })?),
+                    }
+            }
+            "post_limit" => {
+                self.post_limit = match value {
+                    "" => None,
+                    v => Some(
+                        v.parse()
+                            .ok()
+                            .filter(|n: &u32| (1..=1000).contains(n))
+                            .ok_or_else(|| {
+                                CliError::Usage(format!("post_limit must be 1-1000, not {v}"))
+                            })?,
+                    ),
+                }
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "unknown key {other}; keys: {KEYS}"
+                )))
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn store(path: Option<&str>) -> ConfigStore {
+    ConfigStore::new(APP).with_override(path)
+}
+
+pub fn load(path: Option<&str>) -> Result<Config, CliError> {
+    store(path).load()
+}
+
+/// A configured path, `~/` expanded.
+pub fn path(p: &Option<String>) -> Option<std::path::PathBuf> {
+    p.as_deref().map(paths::expand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_name_every_platform_once() {
+        let names: Vec<String> = Config::default()
+            .platforms()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "divoom",
+                "instagram",
+                "facebook",
+                "threads",
+                "tiktok",
+                "youtube"
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_are_checked() {
+        let mut c = Config::default();
+        c.set("port", "9000").unwrap();
+        assert_eq!(c.port(), 9000);
+        assert!(c.set("port", "x").is_err());
+        assert!(c.set("post_limit", "0").is_err());
+        assert!(c.set("nope", "1").is_err());
+        c.set("plan_dir", "").unwrap();
+        assert_eq!(c.plan_dir, None);
+    }
+
+    #[test]
+    fn a_disabled_platform_is_left_out() {
+        let mut ps = Config::default_platforms();
+        ps[1].disabled = true;
+        let c = Config {
+            platforms: Some(ps),
+            ..Config::default()
+        };
+        assert!(c.platform("instagram").is_err());
+        assert!(c.platform("divoom").is_ok());
+    }
+}

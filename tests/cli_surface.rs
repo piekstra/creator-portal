@@ -1,0 +1,342 @@
+//! The binary from outside: help for every command, exit codes, the `--json`
+//! error document, `info`, completions, settings, and a snapshot through a
+//! stand-in platform CLI. Every test has its own data and config paths, so
+//! none reads the owner's store, config or platform tools.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use assert_cmd::Command;
+use serde_json::Value;
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Env {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("portal-{}-", N.fetch_add(1, Ordering::SeqCst)))
+            .tempdir()
+            .unwrap();
+        let root = dir.path().to_path_buf();
+        Env { _dir: dir, root }
+    }
+
+    fn cmd(&self) -> Command {
+        let mut c = Command::cargo_bin("creator-portal").unwrap();
+        c.env("CREATOR_PORTAL_DATA", self.root.join("data"))
+            .env("CREATOR_PORTAL_CONFIG", self.root.join("config.json"))
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("NO_COLOR");
+        c
+    }
+
+    fn write_config(&self, v: Value) {
+        std::fs::write(self.root.join("config.json"), v.to_string()).unwrap();
+    }
+
+    fn json(&self, args: &[&str]) -> (i32, Value) {
+        let out = self.cmd().args(args).arg("--json").output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "{args:?}: stdout is not one JSON document ({e}): {}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        });
+        (out.status.code().unwrap_or(-1), v)
+    }
+}
+
+fn fake_cli(dir: &Path) -> PathBuf {
+    let p = dir.join("fake-yt");
+    std::fs::write(
+        &p,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "info --json") echo '{"schema":"cli-info/v1","name":"fake","version":"1.0.0","profiles":["social/v1"]}' ;;
+  "accounts list") echo '{"schema":"account-list/v1","items":[{"platform":"youtube","id":"UCdummy","name":"Example Studio","followers":3,"following":null,"posts":1}]}' ;;
+  "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"dummyVid001","title":"Snowy Harbour","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    p
+}
+
+const COMMANDS: &[&[&str]] = &[
+    &[],
+    &["serve"],
+    &["snapshot"],
+    &["status"],
+    &["designs"],
+    &["posts"],
+    &["history"],
+    &["reception"],
+    &["calendar"],
+    &["inbox"],
+    &["reply"],
+    &["link"],
+    &["release"],
+    &["backup"],
+    &["schedule"],
+    &["schedule", "install"],
+    &["schedule", "remove"],
+    &["schedule", "status"],
+    &["config"],
+    &["config", "show"],
+    &["config", "path"],
+    &["config", "set"],
+    &["ledger"],
+    &["ledger", "list"],
+    &["ledger", "add"],
+    &["ledger", "remove"],
+    &["completions"],
+    &["info"],
+];
+
+#[test]
+fn every_command_has_help() {
+    let e = Env::new();
+    for c in COMMANDS {
+        let out = e.cmd().args(*c).arg("--help").output().unwrap();
+        assert!(
+            out.status.success(),
+            "{c:?} --help: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{c:?} --help printed nothing");
+    }
+}
+
+#[test]
+fn info_says_what_the_binary_is_and_needs_no_sign_in() {
+    let e = Env::new();
+    let out = e.cmd().arg("info").output().unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema"], "cli-info/v1");
+    assert_eq!(v["name"], "creator-portal");
+    assert_eq!(v["auth"]["required"], false);
+    assert!(v["build"]["commit"].is_string() || v["build"].is_object());
+    assert!(v["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "serve"));
+}
+
+#[test]
+fn completions_render() {
+    let e = Env::new();
+    for shell in ["bash", "zsh", "fish"] {
+        let out = e.cmd().args(["completions", shell]).output().unwrap();
+        assert!(out.status.success() && !out.stdout.is_empty(), "{shell}");
+    }
+}
+
+#[test]
+fn bad_arguments_are_usage_errors() {
+    let e = Env::new();
+    assert_eq!(
+        e.cmd()
+            .args(["calendar", "--from", "12/09/2026"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        e.cmd()
+            .args(["reception", "--days", "0"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        e.cmd()
+            .args(["config", "set", "colour", "blue"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        e.cmd()
+            .args(["snapshot", "--platform", "myspace"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    let (code, v) = e.json(&["reply", "youtube", "v", "c", "   "]);
+    assert_eq!(code, 2);
+    assert_eq!(v["error"]["code"], "usage");
+}
+
+#[test]
+fn a_reply_that_cannot_ask_stops_before_calling_anything() {
+    let e = Env::new();
+    let out = e
+        .cmd()
+        .args(["reply", "youtube", "v", "c", "Thank you!"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn no_color_of_any_value_is_accepted() {
+    let e = Env::new();
+    let out = e
+        .cmd()
+        .env("NO_COLOR", "1")
+        .args(["config", "path"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
+fn settings_round_trip_and_ledgers_are_listed() {
+    let e = Env::new();
+    assert!(e
+        .cmd()
+        .args(["config", "set", "port", "9001"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(e
+        .cmd()
+        .args(["config", "set", "plan_dir", "~/plan"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let (code, v) = e.json(&["config", "show"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["schema"], "creator-portal-config/v1");
+    assert_eq!(
+        (v["port"].as_u64(), v["plan_dir"].as_str()),
+        (Some(9001), Some("~/plan"))
+    );
+    assert_eq!(v["platforms"].as_array().unwrap().len(), 6);
+    let (code, _) = e.json(&[
+        "ledger",
+        "add",
+        "~/ledger.json",
+        "--platform",
+        "divoom",
+        "--id-key",
+        "gallery_id",
+    ]);
+    assert_eq!(code, 0);
+    let (_, v) = e.json(&["ledger", "list"]);
+    assert_eq!(v["items"][0]["id_key"], "gallery_id");
+    assert_eq!(e.json(&["ledger", "remove", "~/nope.json"]).0, 4);
+}
+
+#[test]
+fn a_snapshot_through_a_platform_cli_feeds_every_view() {
+    let e = Env::new();
+    let cli = fake_cli(&e.root);
+    e.write_config(serde_json::json!({
+        "platforms": [{"name": "youtube", "program": cli.display().to_string()}]
+    }));
+    let (code, v) = e.json(&["snapshot"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["schema"], "creator-portal-snapshot/v1");
+    assert_eq!(v["platforms"][0]["state"], "ok");
+    assert_eq!(
+        e.json(&["snapshot"]).1["platforms"][0]["state"],
+        "skipped",
+        "one snapshot per hour"
+    );
+
+    let (_, v) = e.json(&["posts"]);
+    let post = &v["items"][0];
+    assert_eq!(
+        (post["id"].as_str(), post["counts"]["views"].as_u64()),
+        (Some("dummyVid001"), Some(7))
+    );
+    assert!(
+        post["counts"]["shares"].is_null(),
+        "not reported stays null"
+    );
+    assert!(post["as_of"].is_string(), "every count carries its age");
+
+    let (_, v) = e.json(&["status"]);
+    assert_eq!(v["platforms"][0]["state"], "ok");
+    let (code, v) = e.json(&["history", "youtube", "dummyVid001"]);
+    assert_eq!((code, v["points"].as_array().unwrap().len()), (0, 1));
+    assert_eq!(e.json(&["history", "youtube", "nope"]).0, 4);
+    let (code, v) = e.json(&["reception", "--days", "2"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        v["followers"][0]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| !x.is_null())
+            .count(),
+        1
+    );
+    assert_eq!(
+        e.json(&["designs"]).1["unjoined"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        e.json(&["link", "youtube", "dummyVid001", "snowy-harbour"])
+            .0,
+        0
+    );
+    let (_, v) = e.json(&["designs"]);
+    assert_eq!(v["designs"][0]["slug"], "snowy-harbour");
+    assert_eq!(v["designs"][0]["posts"][0]["joined_by"], "link");
+    assert_eq!(e.json(&["release", "youtube"]).1["was_held"], false);
+    assert!(e.json(&["backup"]).1["path"]
+        .as_str()
+        .unwrap()
+        .contains("backups"));
+}
+
+#[test]
+fn a_platform_without_its_cli_is_missing_and_the_others_still_load() {
+    let e = Env::new();
+    let cli = fake_cli(&e.root);
+    e.write_config(serde_json::json!({
+        "platforms": [
+            {"name": "youtube", "program": cli.display().to_string()},
+            {"name": "tiktok", "program": "/nonexistent/tiktok"}
+        ]
+    }));
+    let (code, v) = e.json(&["snapshot"]);
+    assert_eq!(code, 0);
+    let states: Vec<&str> = v["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["ok", "missing"]);
+}

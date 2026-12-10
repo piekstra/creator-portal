@@ -1,0 +1,29 @@
+# An invented calendar in the shape a plan tool writes.
+schema: pixoo-studio-calendar/v1
+timezone: America/New_York
+from: 2026-11-16
+to: 2027-01-31
+platforms:
+  divoom: {start: 2026-11-16}
+  youtube: {start: 2027-01-04}
+series:
+  example-evenings: {title: "Example Evenings", category: seasons}
+  example-coasts: {title: "Example Coasts", category: places}
+entries:
+  - date: 2026-11-20
+    design: snowy-harbour
+    title: "Snowy Harbour"
+    series: example-coasts
+    part: 1/2
+    status: posted
+    divoom: "2026-11-20T11:00"
+    posts:
+      - {platform: youtube, at: "2027-01-10T15:00", caption: youtube/snowy-harbour}
+  - date: 2026-12-21
+    design: example-lantern
+    title: "Example Lantern"
+    series: example-evenings
+    part: 1/1
+    status: planned
+    divoom: "2026-12-21T08:00"
+    posts: []

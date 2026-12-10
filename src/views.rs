@@ -1,0 +1,941 @@
+//! What each view shows, built from the snapshot store and the library's
+//! records. The same documents serve the web page and `--json`.
+//!
+//! Numbers carry their age: every count says when it was read (`as_of`), and
+//! a platform whose last snapshot failed says so beside its numbers. A
+//! series over time has a `null` at every hour with no stored snapshot, so a
+//! chart breaks the line there instead of drawing across it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use pk_cli_core::CliError;
+use pk_cli_social::PostCounts;
+use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+
+use crate::config::Config;
+use crate::plan::{self, Calendar, Join, LedgerPost};
+use crate::store::{hour_of, sql, Hold, Store};
+
+pub const METRICS: [&str; 5] = ["views", "likes", "comments", "shares", "saves"];
+
+/// A platform's last snapshot after which its numbers count as stale.
+const STALE_HOURS: i64 = 3;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlatformStatus {
+    pub platform: String,
+    pub program: String,
+    /// `ok`, `stale` (the last good snapshot is over three hours old),
+    /// `held` (waits for a person), `signin` (the sign-in needs renewing),
+    /// `unavailable`, `missing`, `busy`, `timeout`, `failed`, `never`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_try: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+}
+
+struct LastRun {
+    at: String,
+    state: String,
+    detail: Option<String>,
+}
+
+pub fn status(cfg: &Config, store: &Store) -> Result<Vec<PlatformStatus>, CliError> {
+    let mut out = Vec::new();
+    let now = Timestamp::now();
+    for p in cfg.platforms() {
+        let last: Option<LastRun> = store
+            .conn
+            .query_row(
+                "SELECT finished_at, state, detail FROM runs
+                 WHERE platform = ?1 AND state != 'skipped' ORDER BY id DESC LIMIT 1",
+                params![p.name],
+                |r| {
+                    Ok(LastRun {
+                        at: r.get(0)?,
+                        state: r.get(1)?,
+                        detail: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)?;
+        let last_ok: Option<(String, Option<String>, Option<String>)> = store
+            .conn
+            .query_row(
+                "SELECT finished_at, mode, cli_version FROM runs WHERE platform = ?1 AND state = 'ok' ORDER BY id DESC LIMIT 1",
+                params![p.name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        let hold = store.hold(&p.name)?;
+        let (mut state, detail) = match (&hold, &last) {
+            (Some(h), _) => ("held".to_string(), Some(h.reason.clone())),
+            (None, Some(l)) => (l.state.clone(), l.detail.clone()),
+            (None, None) => ("never".to_string(), Some("no snapshot yet".into())),
+        };
+        if state == "ok" {
+            let fresh = last_ok
+                .as_ref()
+                .and_then(|(t, _, _)| t.parse::<Timestamp>().ok())
+                .is_some_and(|t| now.duration_since(t).as_hours() < STALE_HOURS);
+            if !fresh {
+                state = "stale".into();
+            }
+        }
+        out.push(PlatformStatus {
+            platform: p.name.clone(),
+            program: p.program.clone(),
+            state,
+            detail,
+            last_ok: last_ok.as_ref().map(|l| l.0.clone()),
+            last_try: last.as_ref().map(|l| l.at.clone()),
+            mode: last_ok.as_ref().and_then(|l| l.1.clone()),
+            cli_version: last_ok.as_ref().and_then(|l| l.2.clone()),
+            hold,
+        });
+    }
+    Ok(out)
+}
+
+/// One stored post with its newest counts and what it is joined to.
+#[derive(Debug, Clone, Serialize)]
+pub struct PostRow {
+    pub platform: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    pub counts: PostCounts,
+    /// When the counts were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    /// The last time a snapshot saw the post.
+    pub last_seen: String,
+}
+
+/// The records a view joins posts with.
+pub struct Records {
+    pub calendar: Calendar,
+    pub ledger: Vec<LedgerPost>,
+    pub links: Vec<(String, String, String)>,
+    /// Problems reading them, shown beside the view rather than failing it.
+    pub warnings: Vec<String>,
+}
+
+pub fn records(cfg: &Config, store: &Store) -> Result<Records, CliError> {
+    let names: Vec<String> = cfg.platforms().into_iter().map(|p| p.name).collect();
+    let mut warnings = Vec::new();
+    let calendar = match crate::config::path(&cfg.plan_dir) {
+        Some(dir) => plan::load_calendar(&dir, &names).unwrap_or_else(|e| {
+            warnings.push(e.to_string());
+            Calendar::default()
+        }),
+        None => Calendar::default(),
+    };
+    let mut ledger = Vec::new();
+    for l in &cfg.ledgers {
+        match plan::load_ledger(l) {
+            Ok(mut posts) => ledger.append(&mut posts),
+            Err(e) => warnings.push(e.to_string()),
+        }
+    }
+    Ok(Records {
+        calendar,
+        ledger,
+        links: store.links()?,
+        warnings,
+    })
+}
+
+/// Every stored post with its newest counts.
+pub fn posts(store: &Store, rec: &Records) -> Result<Vec<PostRow>, CliError> {
+    let mut st = store
+        .conn
+        .prepare(
+            "SELECT p.platform, p.id, p.url, p.title, p.caption, p.kind, p.visibility, p.published_at, p.scheduled_at,
+                    p.last_seen, c.at, c.views, c.likes, c.comments, c.shares, c.saves
+             FROM posts p
+             LEFT JOIN counts c ON c.platform = p.platform AND c.post_id = p.id
+               AND c.hour = (SELECT MAX(hour) FROM counts WHERE platform = p.platform AND post_id = p.id)
+             ORDER BY COALESCE(p.published_at, p.scheduled_at, p.first_seen) DESC",
+        )
+        .map_err(sql)?;
+    let n = |v: Option<i64>| v.map(|x| x as u64);
+    let rows = st
+        .query_map([], |r| {
+            Ok(PostRow {
+                platform: r.get(0)?,
+                id: r.get(1)?,
+                url: r.get(2)?,
+                title: r.get(3)?,
+                caption: r.get(4)?,
+                kind: r.get(5)?,
+                visibility: r.get(6)?,
+                published_at: r.get(7)?,
+                scheduled_at: r.get(8)?,
+                last_seen: r.get(9)?,
+                as_of: r.get(10)?,
+                counts: PostCounts {
+                    views: n(r.get(11)?),
+                    likes: n(r.get(12)?),
+                    comments: n(r.get(13)?),
+                    shares: n(r.get(14)?),
+                    saves: n(r.get(15)?),
+                },
+                design: None,
+                joined_by: None,
+                variant: None,
+                series: None,
+            })
+        })
+        .map_err(sql)?;
+    let mut posts: Vec<PostRow> = rows.collect::<Result<_, _>>().map_err(sql)?;
+    let urls: HashMap<(String, String), String> = posts
+        .iter()
+        .filter_map(|p| {
+            p.url
+                .clone()
+                .map(|u| ((p.platform.clone(), u), p.id.clone()))
+        })
+        .collect();
+    let joins = plan::joins(&rec.links, &rec.ledger, &rec.calendar, &urls);
+    let series_of = series_by_design(&rec.calendar);
+    for p in &mut posts {
+        if let Some(Join {
+            design,
+            by,
+            variant,
+        }) = joins.get(&(p.platform.clone(), p.id.clone()))
+        {
+            p.series = series_of.get(design).cloned();
+            p.design = Some(design.clone());
+            p.joined_by = Some(by.to_string());
+            p.variant = variant.clone();
+        }
+    }
+    Ok(posts)
+}
+
+fn series_by_design(cal: &Calendar) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    for e in &cal.entries {
+        if let Some(s) = &e.series {
+            m.entry(e.design.clone()).or_insert_with(|| s.clone());
+        }
+    }
+    m
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Design {
+    pub slug: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<String>,
+    /// Planned dates in the calendar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planned: Vec<String>,
+    pub posts: Vec<PostRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Content {
+    pub designs: Vec<Design>,
+    /// Posts no record joins to a design.
+    pub unjoined: Vec<PostRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
+    let posts = posts(store, rec)?;
+    let mut designs: BTreeMap<String, Design> = BTreeMap::new();
+    let design = |slug: &str| -> Design {
+        Design {
+            slug: slug.to_string(),
+            title: slug.to_string(),
+            series: None,
+            series_title: None,
+            planned: Vec::new(),
+            posts: Vec::new(),
+        }
+    };
+    for e in &rec.calendar.entries {
+        let d = designs
+            .entry(e.design.clone())
+            .or_insert_with(|| design(&e.design));
+        if let Some(t) = &e.title {
+            d.title = t.clone();
+        }
+        if d.series.is_none() {
+            d.series = e.series.clone();
+            d.series_title = e.series.as_deref().map(|s| rec.calendar.series_title(s));
+        }
+        d.planned.push(e.date.clone());
+    }
+    for l in &rec.ledger {
+        let d = designs
+            .entry(l.design.clone())
+            .or_insert_with(|| design(&l.design));
+        if d.title == d.slug && l.variant == "art" {
+            if let Some(t) = &l.title {
+                d.title = t.clone();
+            }
+        }
+    }
+    let mut unjoined = Vec::new();
+    for p in posts {
+        match p.design.clone() {
+            Some(slug) => designs
+                .entry(slug.clone())
+                .or_insert_with(|| design(&slug))
+                .posts
+                .push(p),
+            None => unjoined.push(p),
+        }
+    }
+    let mut designs: Vec<Design> = designs.into_values().collect();
+    designs.sort_by(|a, b| {
+        let newest = |d: &Design| d.posts.iter().filter_map(|p| p.published_at.clone()).max();
+        newest(b).cmp(&newest(a)).then(a.title.cmp(&b.title))
+    });
+    Ok(Content {
+        designs,
+        unjoined,
+        warnings: rec.warnings.clone(),
+    })
+}
+
+/// A post's counts at every hour from its first snapshot to its last; an
+/// hour with none stored is all `null`.
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryPoint {
+    pub hour: String,
+    #[serde(flatten)]
+    pub counts: PostCounts,
+    /// Whether a snapshot was stored for this hour.
+    pub stored: bool,
+}
+
+pub fn history(
+    store: &Store,
+    platform: &str,
+    post_id: &str,
+) -> Result<Vec<HistoryPoint>, CliError> {
+    let mut st = store
+        .conn
+        .prepare("SELECT hour, views, likes, comments, shares, saves FROM counts WHERE platform = ?1 AND post_id = ?2 ORDER BY hour")
+        .map_err(sql)?;
+    let n = |v: Option<i64>| v.map(|x| x as u64);
+    let rows: Vec<(String, PostCounts)> = st
+        .query_map(params![platform, post_id], |r| {
+            Ok((
+                r.get(0)?,
+                PostCounts {
+                    views: n(r.get(1)?),
+                    likes: n(r.get(2)?),
+                    comments: n(r.get(3)?),
+                    shares: n(r.get(4)?),
+                    saves: n(r.get(5)?),
+                },
+            ))
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(Vec::new());
+    };
+    let by_hour: HashMap<String, PostCounts> = rows.iter().cloned().collect();
+    Ok(hours_between(&first.0, &last.0)
+        .into_iter()
+        .map(|h| match by_hour.get(&h) {
+            Some(c) => HistoryPoint {
+                hour: h,
+                counts: c.clone(),
+                stored: true,
+            },
+            None => HistoryPoint {
+                hour: h,
+                counts: PostCounts::default(),
+                stored: false,
+            },
+        })
+        .collect())
+}
+
+/// Every hour from `from` to `to`, both included, as the store keys them.
+pub fn hours_between(from: &str, to: &str) -> Vec<String> {
+    let (Ok(a), Ok(b)) = (from.parse::<Timestamp>(), to.parse::<Timestamp>()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut t = a;
+    while t <= b && out.len() < 24 * 800 {
+        out.push(hour_of(t));
+        t = match t.checked_add(1.hour()) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Line {
+    pub key: String,
+    /// One value per hour of `Reception::hours`; `null` where none is stored.
+    pub values: Vec<Option<u64>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SeriesTotal {
+    pub series: String,
+    pub title: String,
+    pub posts: usize,
+    pub totals: BTreeMap<String, Option<u64>>,
+    pub by_platform: BTreeMap<String, BTreeMap<String, Option<u64>>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HourBucket {
+    /// Hour of day, 0–23, in `Reception::timezone`.
+    pub hour: u8,
+    pub posts: usize,
+    /// The median of each metric over those posts' newest counts; `null`
+    /// where none of them reports it.
+    pub median: BTreeMap<String, Option<f64>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Reception {
+    pub since: String,
+    /// The first stored hour, when it is later than the range's start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_starts: Option<String>,
+    pub timezone: String,
+    pub hours: Vec<String>,
+    /// Per metric, one line per platform: the sum over its posts at each hour.
+    pub platform_totals: BTreeMap<String, Vec<Line>>,
+    /// One line per platform: followers at each hour.
+    pub followers: Vec<Line>,
+    pub series: Vec<SeriesTotal>,
+    pub posting_hour: Vec<HourBucket>,
+    pub status: Vec<PlatformStatus>,
+}
+
+pub fn reception(
+    cfg: &Config,
+    store: &Store,
+    rec: &Records,
+    days: i64,
+) -> Result<Reception, CliError> {
+    let now = Timestamp::now();
+    let since_t = now
+        .checked_sub((days.clamp(1, 800) * 24).hours())
+        .unwrap_or(now);
+    let mut since = hour_of(since_t);
+    // Before the first stored hour there is no history, not a gap: the
+    // range starts there.
+    let first: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT MIN(h) FROM (SELECT MIN(hour) AS h FROM counts WHERE hour >= ?1
+                                 UNION ALL SELECT MIN(hour) FROM account_counts WHERE hour >= ?1)",
+            params![since],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    let history_starts = first.clone().filter(|f| *f > since);
+    if let Some(f) = &history_starts {
+        since = f.clone();
+    }
+    let hours = hours_between(&since, &hour_of(now));
+    let index: HashMap<&str, usize> = hours
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.as_str(), i))
+        .collect();
+    let platforms: Vec<String> = cfg.platforms().into_iter().map(|p| p.name).collect();
+
+    let mut totals: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+    for m in METRICS {
+        totals.insert(
+            m.to_string(),
+            platforms
+                .iter()
+                .map(|p| Line {
+                    key: p.clone(),
+                    values: vec![None; hours.len()],
+                })
+                .collect(),
+        );
+    }
+    {
+        let mut st = store
+            .conn
+            .prepare(
+                "SELECT platform, hour, SUM(views), SUM(likes), SUM(comments), SUM(shares), SUM(saves)
+                 FROM counts WHERE hour >= ?1 GROUP BY platform, hour",
+            )
+            .map_err(sql)?;
+        let mut rows = st.query(params![since]).map_err(sql)?;
+        while let Some(r) = rows.next().map_err(sql)? {
+            let platform: String = r.get(0).map_err(sql)?;
+            let hour: String = r.get(1).map_err(sql)?;
+            let (Some(pi), Some(&hi)) = (
+                platforms.iter().position(|p| *p == platform),
+                index.get(hour.as_str()),
+            ) else {
+                continue;
+            };
+            for (mi, m) in METRICS.iter().enumerate() {
+                let v: Option<i64> = r.get(2 + mi).map_err(sql)?;
+                totals.get_mut(*m).unwrap()[pi].values[hi] = v.map(|x| x as u64);
+            }
+        }
+    }
+
+    let mut followers: Vec<Line> = platforms
+        .iter()
+        .map(|p| Line {
+            key: p.clone(),
+            values: vec![None; hours.len()],
+        })
+        .collect();
+    {
+        let mut st = store
+            .conn
+            .prepare("SELECT platform, hour, SUM(followers) FROM account_counts WHERE hour >= ?1 GROUP BY platform, hour")
+            .map_err(sql)?;
+        let mut rows = st.query(params![since]).map_err(sql)?;
+        while let Some(r) = rows.next().map_err(sql)? {
+            let platform: String = r.get(0).map_err(sql)?;
+            let hour: String = r.get(1).map_err(sql)?;
+            let v: Option<i64> = r.get(2).map_err(sql)?;
+            if let (Some(pi), Some(&hi)) = (
+                platforms.iter().position(|p| *p == platform),
+                index.get(hour.as_str()),
+            ) {
+                followers[pi].values[hi] = v.map(|x| x as u64);
+            }
+        }
+    }
+
+    let posts = posts(store, rec)?;
+    let mut series: BTreeMap<String, SeriesTotal> = BTreeMap::new();
+    for p in posts.iter().filter(|p| p.series.is_some()) {
+        let slug = p.series.clone().unwrap();
+        let s = series.entry(slug.clone()).or_insert_with(|| SeriesTotal {
+            title: rec.calendar.series_title(&slug),
+            series: slug,
+            posts: 0,
+            totals: METRICS.iter().map(|m| (m.to_string(), None)).collect(),
+            by_platform: BTreeMap::new(),
+        });
+        s.posts += 1;
+        let bp = s
+            .by_platform
+            .entry(p.platform.clone())
+            .or_insert_with(|| METRICS.iter().map(|m| (m.to_string(), None)).collect());
+        for m in METRICS {
+            if let Some(v) = metric(&p.counts, m) {
+                *s.totals.get_mut(m).unwrap() = Some(s.totals[m].unwrap_or(0) + v);
+                *bp.get_mut(m).unwrap() = Some(bp[m].unwrap_or(0) + v);
+            }
+        }
+    }
+
+    let tz = rec.calendar.tz();
+    let mut by_hour: Vec<Vec<&PostRow>> = vec![Vec::new(); 24];
+    for p in &posts {
+        if let Some(h) = local_hour(p.published_at.as_deref(), &tz) {
+            by_hour[h as usize].push(p);
+        }
+    }
+    let posting_hour = by_hour
+        .iter()
+        .enumerate()
+        .map(|(h, ps)| HourBucket {
+            hour: h as u8,
+            posts: ps.len(),
+            median: METRICS
+                .iter()
+                .map(|m| {
+                    (
+                        m.to_string(),
+                        median(ps.iter().filter_map(|p| metric(&p.counts, m)).collect()),
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+
+    Ok(Reception {
+        since,
+        history_starts,
+        timezone: tz.iana_name().unwrap_or("local").to_string(),
+        hours,
+        platform_totals: totals,
+        followers,
+        series: series.into_values().collect(),
+        posting_hour,
+        status: status(cfg, store)?,
+    })
+}
+
+pub fn metric(c: &PostCounts, m: &str) -> Option<u64> {
+    match m {
+        "views" => c.views,
+        "likes" => c.likes,
+        "comments" => c.comments,
+        "shares" => c.shares,
+        "saves" => c.saves,
+        _ => None,
+    }
+}
+
+fn local_hour(t: Option<&str>, tz: &TimeZone) -> Option<i8> {
+    let t: Timestamp = t?.parse().ok()?;
+    Some(t.to_zoned(tz.clone()).hour())
+}
+
+pub fn median(mut v: Vec<u64>) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    let n = v.len();
+    Some(if n % 2 == 1 {
+        v[n / 2] as f64
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) as f64 / 2.0
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlotView {
+    pub platform: String,
+    pub planned_local: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// `out` (a post went out), `planned` (still ahead), `due` (its time
+    /// passed under two hours ago), `missed` (passed and nothing went out).
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post: Option<PostRow>,
+    /// Minutes the post went out after (positive) or before the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off_by_minutes: Option<i64>,
+    /// A post on the platform that no record joins to a design, published
+    /// within three hours of the plan: perhaps this one. Never joined on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perhaps: Option<PostRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryView {
+    pub date: String,
+    pub design: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    pub slots: Vec<SlotView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CalendarView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub entries: Vec<EntryView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+pub fn calendar(
+    store: &Store,
+    rec: &Records,
+    from: &str,
+    to: &str,
+) -> Result<CalendarView, CliError> {
+    let posts = posts(store, rec)?;
+    let now = Timestamp::now();
+    let mut entries = Vec::new();
+    for e in rec
+        .calendar
+        .entries
+        .iter()
+        .filter(|e| e.date.as_str() >= from && e.date.as_str() <= to)
+    {
+        let slots = e
+            .slots
+            .iter()
+            .map(|s| {
+                let planned: Option<Timestamp> =
+                    s.planned_at.as_deref().and_then(|t| t.parse().ok());
+                let mine: Vec<&PostRow> = posts
+                    .iter()
+                    .filter(|p| {
+                        p.platform == s.platform && p.design.as_deref() == Some(e.design.as_str())
+                    })
+                    .filter(|p| s.post_id.as_ref().is_none_or(|id| *id == p.id))
+                    .collect();
+                let post = closest(&mine, planned).cloned();
+                let off = match (&post, planned) {
+                    (Some(p), Some(t)) => p
+                        .published_at
+                        .as_deref()
+                        .and_then(|x| x.parse::<Timestamp>().ok())
+                        .map(|x| x.duration_since(t).as_mins()),
+                    _ => None,
+                };
+                let state = match (&post, planned) {
+                    (Some(_), _) => "out",
+                    (None, Some(t)) if t > now => "planned",
+                    (None, Some(t)) if now.duration_since(t).as_hours() < 2 => "due",
+                    (None, Some(_)) => "missed",
+                    (None, None) => "planned",
+                };
+                let perhaps = if post.is_none() {
+                    planned.and_then(|t| {
+                        posts
+                            .iter()
+                            .filter(|p| p.platform == s.platform && p.design.is_none())
+                            .filter_map(|p| {
+                                let at: Timestamp = p.published_at.as_deref()?.parse().ok()?;
+                                let gap = at.duration_since(t).as_mins().abs();
+                                (gap <= 180).then_some((gap, p))
+                            })
+                            .min_by_key(|(gap, _)| *gap)
+                            .map(|(_, p)| p.clone())
+                    })
+                } else {
+                    None
+                };
+                SlotView {
+                    platform: s.platform.clone(),
+                    planned_local: s.planned_local.clone(),
+                    planned_at: s.planned_at.clone(),
+                    caption: s.caption.clone(),
+                    state,
+                    post,
+                    off_by_minutes: off,
+                    perhaps,
+                }
+            })
+            .collect();
+        entries.push(EntryView {
+            date: e.date.clone(),
+            design: e.design.clone(),
+            title: e.title.clone().unwrap_or_else(|| e.design.clone()),
+            series: e.series.clone(),
+            series_title: e.series.as_deref().map(|s| rec.calendar.series_title(s)),
+            status: e.status.clone(),
+            slots,
+        });
+    }
+    Ok(CalendarView {
+        timezone: rec.calendar.timezone.clone(),
+        from: from.to_string(),
+        to: to.to_string(),
+        entries,
+        warnings: rec.warnings.clone(),
+    })
+}
+
+/// Of a design's posts on one platform, the public one published nearest the plan.
+fn closest<'a>(posts: &[&'a PostRow], planned: Option<Timestamp>) -> Option<&'a PostRow> {
+    let key = |p: &&&PostRow| {
+        let private = p.visibility.as_deref() == Some("private");
+        let gap = match (
+            planned,
+            p.published_at
+                .as_deref()
+                .and_then(|x| x.parse::<Timestamp>().ok()),
+        ) {
+            (Some(t), Some(at)) => at.duration_since(t).as_mins().abs(),
+            _ => i64::MAX,
+        };
+        (private, gap)
+    };
+    posts.iter().min_by_key(key).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::LedgerCfg;
+    use pk_cli_social::{platform, Post};
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn setup() -> (tempfile::TempDir, Store, Records) {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::open(d.path()).unwrap();
+        let mut a = Post::new(platform::DIVOOM, "900002");
+        a.published_at = Some("2026-11-20T16:00:00Z".into());
+        a.visibility = Some("public".into());
+        a.counts.views = Some(100);
+        let mut face = Post::new(platform::DIVOOM, "900003");
+        face.published_at = Some("2026-11-20T16:05:00Z".into());
+        face.visibility = Some("private".into());
+        face.counts.views = Some(0);
+        let mut stray = Post::new(platform::DIVOOM, "900009");
+        stray.published_at = Some("2026-12-10T05:00:00Z".into());
+        store
+            .store_posts(
+                &[a.clone(), face, stray],
+                "2026-12-10T05:00:00Z",
+                "2026-12-10T05:07:00Z",
+            )
+            .unwrap();
+        a.counts.views = Some(130);
+        store
+            .store_posts(&[a], "2026-12-10T07:00:00Z", "2026-12-10T07:07:00Z")
+            .unwrap();
+        let cfg = LedgerCfg {
+            path: String::new(),
+            platform: "divoom".into(),
+            id_key: "gallery_id".into(),
+        };
+        let ledger = plan::ledger_posts(
+            &serde_json::from_str(&fixture("ledger.json")).unwrap(),
+            &cfg,
+        );
+        let calendar = plan::parse_calendar(
+            &fixture("calendar.yaml"),
+            &["divoom".into(), "youtube".into()],
+        )
+        .unwrap();
+        (
+            d,
+            store,
+            Records {
+                calendar,
+                ledger,
+                links: vec![],
+                warnings: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn content_groups_posts_under_their_design_and_keeps_the_rest_apart() {
+        let (_d, store, rec) = setup();
+        let c = content(&store, &rec).unwrap();
+        let harbour = c
+            .designs
+            .iter()
+            .find(|d| d.slug == "snowy-harbour")
+            .unwrap();
+        assert_eq!(harbour.title, "Snowy Harbour");
+        assert_eq!(harbour.series_title.as_deref(), Some("Example Coasts"));
+        assert_eq!(harbour.posts.len(), 2);
+        let art = harbour.posts.iter().find(|p| p.id == "900002").unwrap();
+        assert_eq!(
+            (art.counts.views, art.as_of.as_deref()),
+            (Some(130), Some("2026-12-10T07:07:00Z"))
+        );
+        assert_eq!(
+            c.unjoined.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["900009"]
+        );
+    }
+
+    #[test]
+    fn history_has_a_gap_where_no_snapshot_was_stored() {
+        let (_d, store, _) = setup();
+        let h = history(&store, "divoom", "900002").unwrap();
+        let views: Vec<Option<u64>> = h.iter().map(|p| p.counts.views).collect();
+        assert_eq!(
+            views,
+            [Some(100), None, Some(130)],
+            "06:00 failed: a gap, never a value drawn across it"
+        );
+        assert!(!h[1].stored);
+    }
+
+    #[test]
+    fn the_calendar_shows_what_went_out_against_the_plan() {
+        let (_d, store, rec) = setup();
+        let v = calendar(&store, &rec, "2026-11-01", "2026-12-31").unwrap();
+        let harbour = &v.entries[0];
+        let divoom = harbour
+            .slots
+            .iter()
+            .find(|s| s.platform == "divoom")
+            .unwrap();
+        assert_eq!(divoom.state, "out");
+        assert_eq!(
+            divoom.post.as_ref().unwrap().id,
+            "900002",
+            "the public art post, not the private face"
+        );
+        assert_eq!(divoom.off_by_minutes, Some(0));
+        let lantern = v
+            .entries
+            .iter()
+            .find(|e| e.design == "example-lantern")
+            .unwrap();
+        assert_eq!(lantern.slots[0].state, "planned");
+    }
+
+    #[test]
+    fn medians_and_hours() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![3, 1, 2]), Some(2.0));
+        assert_eq!(median(vec![4, 1, 2, 3]), Some(2.5));
+        assert_eq!(
+            hours_between("2026-12-10T05:00:00Z", "2026-12-10T07:00:00Z").len(),
+            3
+        );
+    }
+}

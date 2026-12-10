@@ -1,0 +1,10 @@
+{
+  "snowy-harbour": {
+    "art": { "file_id": "group1/M00/00/00/dummy2", "gallery_id": 900002, "private": false, "state": "done", "title": "Snowy Harbour" },
+    "face": { "file_id": "group1/M00/00/00/dummy3", "gallery_id": 900003, "private": true, "state": "done", "title": "Snowy Harbour Clock Face" },
+    "shared": true
+  },
+  "example-lantern": {
+    "art": { "file_id": "group1/M00/00/00/dummy1", "gallery_id": 900001, "private": false, "state": "done", "title": "Example Lantern" }
+  }
+}

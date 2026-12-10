@@ -1,0 +1,12 @@
+{
+  "schema": "pixoo-community-posts/v1",
+  "follower_count": 7,
+  "following_count": 3,
+  "like_count": 15,
+  "posts": [
+    { "gallery_id": 900003, "title": "Snowy Harbour Clock Face", "likes": 0, "comments": 0, "views": 0, "private": true, "file_id": "group1/M00/00/00/dummy3", "posted": "2026-11-20T16:05:00Z" },
+    { "gallery_id": 900002, "title": "Snowy Harbour", "likes": 12, "comments": 1, "views": 120, "private": false, "file_id": "group1/M00/00/00/dummy2", "posted": "2026-11-20T16:00:00Z" },
+    { "gallery_id": 900001, "title": "Example Lantern", "likes": 3, "comments": 2, "views": 40, "private": false, "file_id": "group1/M00/00/00/dummy1", "posted": "2026-11-19T13:00:00Z" }
+  ],
+  "truncated": false
+}

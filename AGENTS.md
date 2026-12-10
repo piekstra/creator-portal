@@ -1,0 +1,81 @@
+# AGENTS.md
+
+How to work in this repository. README.md says what the portal does and
+why it is built this way; read it first.
+
+## Layout
+
+| File | What it owns |
+|---|---|
+| `src/main.rs` | The clap tree, text output, exit codes |
+| `src/config.rs`, `src/paths.rs` | Settings (pk-cli-config) and the data directory |
+| `src/runner.rs` | Running a platform tool: PATH lookup, `--json`, timeouts, the family's error document, per-platform locks, code-signature hashes |
+| `src/platforms.rs` | One platform: `info` probe, the profile check, reads, the reply call, and the read-only adapter for `pixoo community`'s own documents |
+| `src/store.rs` | The SQLite store: migrations, backups, runs, posts, counts, accounts, holds, links, reply attempts |
+| `src/snapshot.rs` | One hourly snapshot and the rules that keep a scheduled run from raising a dialog |
+| `src/import.rs` | A watcher's counts log into the store |
+| `src/plan.rs` | `calendar.yaml` and publish ledgers; joining posts to designs |
+| `src/views.rs` | The documents each view shows |
+| `src/inbox.rs` | The inbox, and replies exactly once |
+| `src/watcher.rs` | A community watcher's events log and state, read only |
+| `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
+| `src/schedule.rs` | The launchd job |
+| `web/` | The page: `app.js`, `charts.js`, `app.css`, `index.html`, embedded at build time |
+
+## Rules that hold everywhere
+
+- **Library-specific data stays out of the code.** Plan, series, designs,
+  ledgers and watcher files come from config paths.
+- **Platform calls go through the platform's tool.** The portal holds no
+  token, calls no platform API itself, and takes the per-platform lock for
+  every call it makes.
+- **Unreported is not zero.** A count a platform does not report is null in
+  the store, in every document and in the page. Never default it to 0.
+- **History is never invented.** A view shows the age of each number and
+  shows a missing hour as missing. Never interpolate, and never present an
+  old reading as current.
+- **Unattended runs raise no dialog.** A scheduled run never calls a tool
+  binary that has not run at the screen, and holds a platform whose call
+  timed out (`snapshot.rs`). Keep it that way. Do not add a retry loop
+  around a tool call.
+- **Replies are sent once.** A preview re-reads the thread and runs the
+  tool's dry run. A send re-reads the thread under the lock and passes
+  `--force` for exactly the previewed action. A send without a clear
+  answer is looked up in the thread and never retried. Every attempt is
+  recorded first.
+- **Other people's words are text.** Comment text, names, titles and
+  captions are set with `textContent`. No `innerHTML`, no inline script or
+  style: the CSP forbids them and must stay strict.
+- **Every request is checked** in `server.rs`: Host, secret, Origin and
+  `--writes`. A new route goes behind the same `gate`. A route that changes
+  anything is a `POST` and checks `writes`.
+- **The store migrates forward only.** Never edit a migration that has
+  shipped; append the next one. `Store::open` copies the file before each
+  migration and refuses a schema newer than it knows.
+
+## Tests
+
+`make verify` must pass. It runs `cargo fmt --check`, `clippy -D warnings`,
+the tests and an offline smoke run.
+
+- Unit tests sit beside the code. `tests/cli_surface.rs` drives the binary.
+  `tests/no_personal_data.rs` scans tracked files.
+- Platform tools are stand-ins: shell scripts that print fixture documents
+  (`tests/fixtures/fake-social/`, and the ones written inside the tests).
+  No test may run a real platform tool, read the owner's store or config,
+  or touch the keychain.
+- Every fixture is invented: `Commenter A`, `Example Studio`, ids
+  `9000NN`, `1000000NN` or `dummy…`, hosts `.invalid` or `.example`.
+  `fixtures_are_invented` checks this.
+- Charts and the page: run `serve` against a throwaway store
+  (`CREATOR_PORTAL_DATA`, `CREATOR_PORTAL_CONFIG`) and look at the page in
+  light and dark before calling a change to `web/` done. Screenshots of a
+  real account stay out of the repository (`*.png` is ignored).
+
+## Publishing
+
+This repository is public.
+
+- Run `ppr check` before each push and each pull request.
+- Every pull request is reviewed with `cr` (the piekstra-dev reviewer).
+- Commits and PR bodies carry no personal data and no account values.

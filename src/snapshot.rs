@@ -1,0 +1,479 @@
+//! One snapshot: every platform's accounts and posts, read through its CLI
+//! and stored for the current hour.
+//!
+//! A scheduled run (launchd, nobody at the screen) never raises a dialog.
+//! It does not call a platform that is held for a person, and it holds a
+//! platform itself when the CLI's binary changed since a person last let it
+//! run (a new build's first keychain read asks) or when a call ran out of
+//! time (most likely waiting on such a dialog). A run at the screen
+//! (`snapshot`, the portal's refresh button) accepts the binary it finds and
+//! lifts the hold once the platform answers.
+
+use std::time::Duration;
+
+use pk_cli_core::CliError;
+use serde::Serialize;
+
+use crate::config::{Config, PlatformCfg};
+use crate::platforms::{Cli, Problem};
+use crate::runner::{self, PlatformLock};
+use crate::store::{hour_of, now, RunRecord, Store};
+
+/// How long a snapshot waits for another of the portal's calls on the same
+/// platform (a reply, say) before it calls the platform busy.
+const LOCK_WAIT_SCHEDULED: Duration = Duration::from_secs(120);
+const LOCK_WAIT_AT_SCREEN: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlatformResult {
+    pub platform: String,
+    /// `ok`, `skipped` (this hour is already stored), `held`, `signin`,
+    /// `missing`, `unavailable`, `busy`, `timeout`, `failed`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posts: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotRun {
+    pub hour: String,
+    pub scheduled: bool,
+    pub platforms: Vec<PlatformResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    /// The watcher's counts log, imported after the platforms are read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<crate::import::Imported>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_error: Option<String>,
+}
+
+/// How old a watcher's counts log may be and still stand in for the
+/// portal's own read of that platform. The watcher writes once an hour.
+const WATCHER_CURRENT_HOURS: i64 = 2;
+
+pub struct Options {
+    pub scheduled: bool,
+    /// Read again even when this hour is already stored.
+    pub again: bool,
+    pub only: Vec<String>,
+}
+
+pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRun, CliError> {
+    let t = jiff::Timestamp::now();
+    let hour = hour_of(t);
+    let mut out = Vec::new();
+    for p in cfg.platforms() {
+        if !opts.only.is_empty() && !opts.only.contains(&p.name) {
+            continue;
+        }
+        out.push(one(cfg, store, &p, &hour, opts)?);
+    }
+    // After the platforms, so this hour's own read wins over a log line
+    // from the same hour; the log fills the hours the portal missed.
+    let (mut imported, mut import_error) = (None, None);
+    if let Some(path) = crate::config::path(&cfg.watcher_stats) {
+        match crate::import::counts_log(store, &path, &cfg.watcher_platform()) {
+            Ok(r) => imported = Some(r),
+            Err(e) => import_error = Some(e.to_string()),
+        }
+    }
+    let backup = store.daily_backup()?.map(|p| p.display().to_string());
+    Ok(SnapshotRun {
+        hour,
+        scheduled: opts.scheduled,
+        platforms: out,
+        backup,
+        imported,
+        import_error,
+    })
+}
+
+fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
+    PlatformResult {
+        platform: platform.to_string(),
+        state: state.to_string(),
+        detail,
+        mode: None,
+        cli_version: None,
+        posts: None,
+        warnings: Vec::new(),
+    }
+}
+
+fn one(
+    cfg: &Config,
+    store: &mut Store,
+    p: &PlatformCfg,
+    hour: &str,
+    opts: &Options,
+) -> Result<PlatformResult, CliError> {
+    let started = now();
+    let record = |store: &Store, r: &PlatformResult| -> Result<(), CliError> {
+        store.record_run(&RunRecord {
+            platform: r.platform.clone(),
+            hour: hour.to_string(),
+            started_at: started.clone(),
+            finished_at: now(),
+            state: r.state.clone(),
+            detail: r.detail.clone(),
+            cli_version: r.cli_version.clone(),
+            mode: r.mode.clone(),
+            posts: r.posts.map(|n| n as i64),
+            scheduled: opts.scheduled,
+        })
+    };
+
+    if !opts.again && store.hour_done(&p.name, hour)? {
+        return Ok(result(
+            &p.name,
+            "skipped",
+            Some("this hour is already stored".into()),
+        ));
+    }
+    // A watcher that already reads this platform's counts every hour is
+    // the source while its log is current: the portal imports it (in
+    // `run`) instead of asking the platform a second time.
+    if let Some(log) = crate::config::path(&cfg.watcher_stats) {
+        if cfg.watcher_platform() == p.name {
+            if let Some(at) = crate::import::last_at(&log) {
+                let age = jiff::Timestamp::now().duration_since(at);
+                if age.as_hours() < WATCHER_CURRENT_HOURS {
+                    let r = PlatformResult {
+                        mode: Some("watcher".into()),
+                        ..result(
+                            &p.name,
+                            "ok",
+                            Some(format!(
+                                "counts come from the watcher's log, last written {at}; the portal reads {} itself once the log is {WATCHER_CURRENT_HOURS} hours old",
+                                p.name
+                            )),
+                        )
+                    };
+                    record(store, &r)?;
+                    return Ok(r);
+                }
+            }
+        }
+    }
+    if opts.scheduled {
+        if let Some(h) = store.hold(&p.name)? {
+            let r = result(&p.name, "held", Some(h.reason));
+            record(store, &r)?;
+            return Ok(r);
+        }
+    }
+    let Some(path) = runner::resolve(&p.program) else {
+        let r = result(
+            &p.name,
+            "missing",
+            Some(format!("{} is not installed", p.program)),
+        );
+        record(store, &r)?;
+        return Ok(r);
+    };
+    let path_text = path.display().to_string();
+    let hash = runner::cdhash(&path);
+    let accepted = store.accepted_binary(&p.name)?;
+    // A binary never run here counts as changed: its first keychain read
+    // may ask, so the first run is one at the screen.
+    let changed = match &accepted {
+        Some((old_path, old_hash)) => *old_path != path_text || *old_hash != hash,
+        None => true,
+    };
+    if opts.scheduled && changed {
+        let reason = format!(
+            "{} is a build that has not run here at the screen yet; its first keychain read may ask for permission. \
+             Run `creator-portal snapshot` or press Refresh in the portal while at the screen",
+            p.program
+        );
+        store.set_hold(&p.name, &reason)?;
+        let r = result(&p.name, "held", Some(reason));
+        record(store, &r)?;
+        return Ok(r);
+    }
+
+    let data = store.dir.clone();
+    let wait = if opts.scheduled {
+        LOCK_WAIT_SCHEDULED
+    } else {
+        LOCK_WAIT_AT_SCREEN
+    };
+    let Some(_lock) = PlatformLock::acquire(&data, &p.name, wait)? else {
+        let r = result(
+            &p.name,
+            "busy",
+            Some("another of the portal's calls on this platform is running".into()),
+        );
+        record(store, &r)?;
+        return Ok(r);
+    };
+
+    let read = (|| -> Result<(Cli, crate::platforms::PostsRead), Problem> {
+        let cli = Cli::probe(p)?;
+        let mut accounts = cli.accounts()?;
+        let (posts, more, warnings) = cli.posts(cfg.post_limit())?;
+        accounts.extend(more);
+        Ok((cli, (posts, accounts, warnings)))
+    })();
+
+    let r = match read {
+        Ok((cli, (posts, accounts, warnings))) => {
+            let at = now();
+            store.store_posts(&posts, hour, &at)?;
+            store.store_accounts(&accounts, hour, &at)?;
+            if !opts.scheduled {
+                store.accept_binary(&p.name, &path_text, hash.as_deref())?;
+                store.clear_hold(&p.name)?;
+            }
+            PlatformResult {
+                platform: p.name.clone(),
+                state: "ok".into(),
+                detail: None,
+                mode: Some(cli.mode.as_str().into()),
+                cli_version: cli.version.clone(),
+                posts: Some(posts.len()),
+                warnings,
+            }
+        }
+        Err(problem) => {
+            if problem.state == "timeout" && opts.scheduled {
+                store.set_hold(
+                    &p.name,
+                    &format!("{}; most likely a dialog waiting for a person. Run the snapshot at the screen", problem.detail),
+                )?;
+            }
+            result(&p.name, problem.state, Some(problem.detail))
+        }
+    };
+    record(store, &r)?;
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// A stand-in CLI: answers `info` with or without social/v1, and the
+    /// profile's lists from fixture text.
+    fn fake_cli(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    fn platform(name: &str, program: &Path) -> PlatformCfg {
+        PlatformCfg {
+            name: name.into(),
+            program: program.display().to_string(),
+            prefix: vec![],
+            args: vec![],
+            legacy: None,
+            disabled: false,
+        }
+    }
+
+    const SOCIAL: &str = r#"
+case "$1 $2" in
+  "info --json") echo '{"schema":"cli-info/v1","name":"x","version":"1.0.0","profiles":["social/v1"]}' ;;
+  "accounts list") echo '{"schema":"account-list/v1","items":[{"platform":"youtube","id":"c1","name":"Studio","followers":3,"following":null,"posts":1}]}' ;;
+  "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"v1","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
+  *) exit 2 ;;
+esac"#;
+
+    #[test]
+    fn a_snapshot_stores_each_platform_and_skips_an_hour_already_stored() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(d.path(), "yt", SOCIAL);
+        let plain = fake_cli(
+            d.path(),
+            "plain",
+            r#"echo '{"schema":"cli-info/v1","name":"y","version":"0.1.0"}'"#,
+        );
+        let cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt), platform("tiktok", &plain)]),
+            ..Config::default()
+        };
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        let opts = Options {
+            scheduled: false,
+            again: false,
+            only: vec![],
+        };
+        let run1 = run(&cfg, &mut store, &opts).unwrap();
+        let states: Vec<(&str, &str)> = run1
+            .platforms
+            .iter()
+            .map(|r| (r.platform.as_str(), r.state.as_str()))
+            .collect();
+        assert_eq!(states, [("youtube", "ok"), ("tiktok", "unavailable")]);
+        assert_eq!(run1.platforms[0].posts, Some(1));
+        let run2 = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(run2.platforms[0].state, "skipped");
+        let n: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM counts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_current_watcher_log_stands_in_for_the_platform_and_a_stale_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let cli = fake_cli(
+            dir.path(),
+            "pixoo",
+            &format!("echo \"$@\" >> {}\n", calls.display()),
+        );
+        let log = dir.path().join("stats.jsonl");
+        let line = |at: jiff::Timestamp| {
+            format!(
+                "{{\"v\":1,\"at\":\"{at}\",\"followers\":7,\"posts\":[{{\"id\":900001,\"title\":\"Example\",\"likes\":3,\"comments\":null,\"views\":40}}]}}\n"
+            )
+        };
+        std::fs::write(&log, line(jiff::Timestamp::now())).unwrap();
+        let cfg = Config {
+            platforms: Some(vec![platform("divoom", &cli)]),
+            watcher_stats: Some(log.display().to_string()),
+            ..Default::default()
+        };
+        let mut store = Store::open(&dir.path().join("data")).unwrap();
+        let opts = Options {
+            scheduled: true,
+            again: false,
+            only: vec![],
+        };
+        let r = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert_eq!(r.platforms[0].mode.as_deref(), Some("watcher"));
+        assert_eq!(r.imported.as_ref().map(|i| i.counts), Some(1));
+        assert!(!calls.exists(), "the platform's tool was not called");
+
+        // Three hours old: the watcher has stopped, so the portal reads the
+        // platform itself (here held, since this binary never ran at the screen).
+        let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(3);
+        std::fs::write(&log, line(old)).unwrap();
+        let r = run(
+            &cfg,
+            &mut store,
+            &Options {
+                again: true,
+                ..opts
+            },
+        )
+        .unwrap();
+        assert_eq!(r.platforms[0].state, "held");
+    }
+
+    #[test]
+    fn a_scheduled_run_holds_a_platform_whose_binary_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(d.path(), "yt", SOCIAL);
+        let cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        let first = run(
+            &cfg,
+            &mut store,
+            &Options {
+                scheduled: true,
+                again: true,
+                only: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            first.platforms[0].state, "held",
+            "a binary never run at the screen is not run unattended"
+        );
+        store.clear_hold("youtube").unwrap();
+        store
+            .accept_binary("youtube", "/somewhere/else/yt", None)
+            .unwrap();
+        let scheduled = Options {
+            scheduled: true,
+            again: true,
+            only: vec![],
+        };
+        let r = run(&cfg, &mut store, &scheduled).unwrap();
+        assert_eq!(r.platforms[0].state, "held");
+        assert!(store.hold("youtube").unwrap().is_some());
+        let r = run(&cfg, &mut store, &scheduled).unwrap();
+        assert_eq!(
+            r.platforms[0].state, "held",
+            "a held platform is not called"
+        );
+        let at_screen = Options {
+            scheduled: false,
+            again: true,
+            only: vec![],
+        };
+        assert_eq!(
+            run(&cfg, &mut store, &at_screen).unwrap().platforms[0].state,
+            "ok"
+        );
+        assert!(
+            store.hold("youtube").unwrap().is_none(),
+            "a run at the screen lifts the hold"
+        );
+        assert_eq!(
+            run(&cfg, &mut store, &scheduled).unwrap().platforms[0].state,
+            "ok"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_to_renew_is_its_own_state() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = fake_cli(
+            d.path(),
+            "tk",
+            r#"case "$1" in info) echo '{"schema":"cli-info/v1","name":"t","version":"1","profiles":["social/v1"]}' ;;
+               *) echo '{"error":{"code":"auth","message":"signed out"}}'; exit 3 ;; esac"#,
+        );
+        let cfg = Config {
+            platforms: Some(vec![platform("tiktok", &cli)]),
+            ..Config::default()
+        };
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        store
+            .accept_binary(
+                "tiktok",
+                &cli.display().to_string(),
+                runner::cdhash(&cli).as_deref(),
+            )
+            .unwrap();
+        let r = run(
+            &cfg,
+            &mut store,
+            &Options {
+                scheduled: true,
+                again: false,
+                only: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(r.platforms[0].state, "signin");
+        assert!(
+            store.hold("tiktok").unwrap().is_none(),
+            "a clean exit 3 raises no dialog: no hold"
+        );
+    }
+}
