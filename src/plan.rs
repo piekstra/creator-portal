@@ -323,15 +323,27 @@ pub struct Join {
 }
 
 /// Every post the records name, by (platform, post id). A link made by hand
-/// wins over a ledger, a ledger over the calendar; a calendar slot can name
-/// its post by id or by address (`urls` maps a post's address to its id).
+/// wins over a ledger, a ledger over the calendar, and the calendar over a
+/// confirmed suggestion; a calendar slot can name its post by id or by
+/// address (`urls` maps a post's address to its id).
 pub fn joins(
     links: &[(String, String, String)],
+    suggested: &[(String, String, String)],
     ledger: &[LedgerPost],
     cal: &Calendar,
     urls: &HashMap<(String, String), String>,
 ) -> HashMap<(String, String), Join> {
     let mut j = HashMap::new();
+    for (platform, post_id, design) in suggested {
+        j.insert(
+            (platform.clone(), post_id.clone()),
+            Join {
+                design: design.clone(),
+                by: "suggestion",
+                variant: None,
+            },
+        );
+    }
     for e in &cal.entries {
         for s in &e.slots {
             let id = s.post_id.clone().or_else(|| {
@@ -472,12 +484,47 @@ mod tests {
             "900003".to_string(),
             "example-lantern".to_string(),
         )];
-        let j = joins(&links, &ledger, &cal, &urls);
+        let j = joins(&links, &[], &ledger, &cal, &urls);
         assert_eq!(j[&("divoom".into(), "900002".into())].by, "ledger");
         assert_eq!(
             j[&("divoom".into(), "900003".into())].design,
             "example-lantern"
         );
         assert_eq!(j[&("youtube".into(), "yt1".into())].by, "calendar");
+    }
+
+    #[test]
+    fn every_record_outranks_a_confirmed_suggestion() {
+        let ledger = ledger_posts(
+            &serde_json::from_str(&fixture("ledger.json")).unwrap(),
+            &crate::config::LedgerCfg {
+                path: String::new(),
+                platform: "divoom".into(),
+                id_key: "gallery_id".into(),
+            },
+        );
+        let cal = parse_calendar(&fixture("calendar.yaml"), &platforms()).unwrap();
+        let suggested = vec![
+            (
+                "divoom".to_string(),
+                "900002".to_string(),
+                "elsewhere".to_string(),
+            ),
+            (
+                "divoom".to_string(),
+                "900077".to_string(),
+                "snowy-harbour".to_string(),
+            ),
+        ];
+        let j = joins(&[], &suggested, &ledger, &cal, &HashMap::new());
+        let at = |id: &str| j.get(&("divoom".to_string(), id.to_string())).unwrap();
+        assert_eq!(
+            (at("900002").design.as_str(), at("900002").by),
+            ("snowy-harbour", "ledger")
+        );
+        assert_eq!(
+            (at("900077").design.as_str(), at("900077").by),
+            ("snowy-harbour", "suggestion")
+        );
     }
 }

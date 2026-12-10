@@ -19,6 +19,7 @@ why it is built this way; read it first.
 | `src/inbox.rs` | The inbox, and replies exactly once |
 | `src/watcher.rs` | A community watcher's events log and state, read only |
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
+| `src/art.rs` | Finding a design's art through the configured path templates |
 | `src/schedule.rs` | The launchd job |
 | `web/` | The page: `app.js`, `charts.js`, `app.css`, `index.html`, embedded at build time |
 
@@ -59,6 +60,7 @@ why it is built this way; read it first.
 the tests and an offline smoke run.
 
 - Unit tests sit beside the code. `tests/cli_surface.rs` drives the binary.
+  `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).

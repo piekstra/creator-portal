@@ -8,6 +8,7 @@ use pk_cli_core::{confirm, output, CliError, CommonArgs};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod art;
 mod config;
 mod import;
 mod inbox;
@@ -95,15 +96,27 @@ enum Command {
     /// Reply to a comment: re-reads its thread, shows the platform tool's
     /// dry run, and sends once confirmed (--force when not interactive).
     Reply(ReplyArgs),
-    /// Join a post to a design by hand (or --remove the join).
+    /// Join a post to a design by hand (or --remove the join), or with
+    /// --suggested every unjoined post whose title is exactly a design's.
     Link {
-        platform: String,
-        post: String,
+        #[arg(required_unless_present = "suggested")]
+        platform: Option<String>,
+        #[arg(required_unless_present = "suggested")]
+        post: Option<String>,
         /// The design's slug.
         design: Option<String>,
         /// Remove the hand-made join.
         #[arg(long, conflicts_with = "design")]
         remove: bool,
+        /// Link every standing suggestion (`posts --unjoined` lists them).
+        #[arg(long, conflicts_with_all = ["platform", "post", "design", "remove"])]
+        suggested: bool,
+        /// With --suggested: list what would be linked, and link nothing.
+        #[arg(long, requires = "suggested", conflicts_with = "force")]
+        dry_run: bool,
+        /// With --suggested: link without asking.
+        #[arg(long, requires = "suggested")]
+        force: bool,
     },
     /// Lift a platform's hold so scheduled snapshots call it again.
     Release { platform: String },
@@ -185,7 +198,8 @@ enum ConfigCmd {
     Show,
     /// Print the settings file's path.
     Path,
-    /// Set a key (an empty value clears it).
+    /// Set a key (an empty value clears it). `art` and `art_face` take
+    /// path templates with `{slug}`, separated by commas.
     Set { key: String, value: String },
 }
 
@@ -368,10 +382,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 cfg.platform(p)?;
             }
             let store = open_store()?;
-            let posts: Vec<views::PostRow> = views::posts(&store, &views::records(&cfg, &store)?)?
+            let rec = views::records(&cfg, &store)?;
+            // The unjoined come from the content view, which suggests designs.
+            let all = if *unjoined {
+                views::content(&store, &rec)?.unjoined
+            } else {
+                views::posts(&store, &rec)?
+            };
+            let posts: Vec<views::PostRow> = all
                 .into_iter()
                 .filter(|p| platform.as_ref().is_none_or(|x| *x == p.platform))
-                .filter(|p| !unjoined || p.design.is_none())
                 .collect();
             output::emit(
                 json_mode,
@@ -503,11 +523,21 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         }
         Command::Reply(a) => reply(cli, a),
         Command::Link {
+            suggested: true,
+            dry_run,
+            force,
+            ..
+        } => link_suggested(cli, *dry_run, *force),
+        Command::Link {
             platform,
             post,
             design,
             remove,
+            ..
         } => {
+            let (Some(platform), Some(post)) = (platform, post) else {
+                return Err(CliError::Usage("name the platform and the post".into()));
+            };
             if design.is_none() && !remove {
                 return Err(CliError::Usage("name the design, or pass --remove".into()));
             }
@@ -636,6 +666,62 @@ fn refusal(r: inbox::Refusal) -> CliError {
         "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
         _ => CliError::Other(msg),
     }
+}
+
+fn link_suggested(cli: &Cli, dry_run: bool, force: bool) -> Result<(), CliError> {
+    let cfg = config::load(cli.config.as_deref())?;
+    let store = open_store()?;
+    let standing = views::suggestions(&store, &views::records(&cfg, &store)?)?;
+    let lines = |items: &[views::Suggestion]| {
+        for s in items {
+            println!("{} {} -> {}", s.platform, s.post_id, s.design);
+        }
+    };
+    let emit = |would: &[views::Suggestion],
+                linked: &[views::Suggestion],
+                skipped: &[views::Suggestion]| {
+        output::emit(
+            cli.common.json,
+            "creator-portal-link-suggested",
+            json!({"dry_run": dry_run, "would_link": would, "linked": linked, "skipped": skipped}),
+            |_| {
+                if dry_run {
+                    lines(would);
+                }
+                if would.is_empty() {
+                    println!("no suggestion stands");
+                } else if !dry_run {
+                    println!("linked {} posts", linked.len());
+                    if !skipped.is_empty() {
+                        println!(
+                            "skipped {} (no longer unjoined, or no longer suggested):",
+                            skipped.len()
+                        );
+                        lines(skipped);
+                    }
+                }
+            },
+        );
+    };
+    if dry_run || standing.is_empty() {
+        emit(&standing, &[], &[]);
+        return Ok(());
+    }
+    // A run that cannot ask stops here (exit 6), only when there is something to link.
+    confirm::require_confirmable(force, cli.common.interactive(), "linking suggested posts")?;
+    if !cli.common.json {
+        lines(&standing);
+    }
+    confirm::gate(
+        &cli.common,
+        force,
+        &format!("Link these {} posts to their designs?", standing.len()),
+    )?;
+    // The records again: a ledger or a link may have changed while it asked.
+    let rec = views::records(&cfg, &store)?;
+    let (linked, skipped) = views::link_suggested(&store, &rec, &standing)?;
+    emit(&standing, &linked, &skipped);
+    Ok(())
 }
 
 fn reply(cli: &Cli, a: &ReplyArgs) -> Result<(), CliError> {

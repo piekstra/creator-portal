@@ -143,6 +143,9 @@ Any web page open in your browser can send requests to a port on
   serves.
 - **Changes.** A change is a `POST` of JSON carrying this page's own
   `Origin`. Cross-site fetches are refused.
+- **Art.** `/art/<art|face>/<slug>` serves a design's image without the
+  secret, since an `<img>` cannot send one, and only to the portal's own
+  page (see SECURITY.md).
 - **Content.** The page runs under a strict Content-Security-Policy:
   scripts and styles only from the portal itself, no inline script, no
   framing. Comment text, names and captions are other people's words. They
@@ -174,15 +177,24 @@ Settings live in `~/.config/creator-portal/config.json`
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
+| `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them and nothing else reads them |
 
 A post is joined to its design by, in order:
 
 1. a link you made (`creator-portal link`, or the page's link form);
 2. a ledger entry;
-3. a calendar post that names its post id or address.
+3. a calendar post that names its post id or address;
+4. a suggestion you confirmed (below), shown as joined by "suggestion".
 
-The portal never infers a design from a post's own title or caption. The
-calendar view suggests a likely post, and you confirm it.
+The portal never infers a design from a post's own title or caption. It
+suggests, and you confirm: the calendar view offers a likely post for a
+planned slot, and a post no record joins whose title is exactly one
+design's title (or that title and " Clock Face") carries that design as
+`suggested`. `creator-portal link --suggested` lists and links them after
+asking (`--dry-run` only lists them), and the page's Link does the same
+under `serve --writes`, each only if the post is still unjoined and still
+suggests that design. A confirmed suggestion never replaces a link, and
+any later ledger or calendar entry for the post outranks it.
 
 ## Commands
 
@@ -198,6 +210,7 @@ calendar view suggests a likely post, and you confirm it.
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |
+| `link --suggested [--dry-run \| --force]` | Link every unjoined post to the design its title names |
 | `release <platform>` | Lift a hold |
 | `backup` | Copy the store now |
 | `schedule install \| remove \| status` | The hourly job |

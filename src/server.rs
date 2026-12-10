@@ -112,6 +112,26 @@ fn respond(req: Request, status: u16, content_type: &str, body: String) {
     let _ = req.respond(resp);
 }
 
+/// An image from the owner's own art folders. It may be kept for a while:
+/// a design's preview changes rarely, and the grid shows dozens.
+fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return refuse(req, 404, "not_found", "no such art")
+        }
+        Err(e) => return refuse(req, 500, "failed", &format!("cannot read the art: {e}")),
+    };
+    let resp = Response::from_file(file)
+        .with_header(header("Content-Type", content_type))
+        .with_header(header("Content-Security-Policy", CSP))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Referrer-Policy", "no-referrer"))
+        .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
+        .with_header(header("Cache-Control", "private, max-age=300"));
+    let _ = req.respond(resp);
+}
+
 fn json_reply(req: Request, status: u16, v: &Value) {
     respond(
         req,
@@ -166,6 +186,14 @@ pub fn gate(r: &Incoming, port: u16, expected_secret: &str) -> Option<(u16, &'st
     if r.fetch_site.is_some_and(|s| s == "cross-site") {
         return Some((403, "cross-site requests are refused"));
     }
+    // Art carries no secret, so only this page (or a typed address) may ask
+    // for it: not a page on another local port, which is "same-site".
+    if r.path.starts_with("/art/")
+        && r.fetch_site
+            .is_some_and(|s| s != "same-origin" && s != "none")
+    {
+        return Some((403, "art is served to this page only"));
+    }
     if r.path.starts_with("/api/") && !r.secret.is_some_and(|s| same(s, expected_secret)) {
         return Some((403, "missing or wrong portal secret"));
     }
@@ -212,6 +240,21 @@ fn handle(state: &State, mut req: Request) {
             respond(req, 200, "text/javascript; charset=utf-8", CHARTS_JS.into())
         }
         (Method::Get, "/app.css") => respond(req, 200, "text/css; charset=utf-8", APP_CSS.into()),
+        (Method::Get, p) if p.starts_with("/art/") => {
+            let cfg = match config(state) {
+                Ok(c) => c,
+                Err(e) => return refuse(req, 500, "failed", &e.to_string()),
+            };
+            let found = p
+                .strip_prefix("/art/")
+                .and_then(|rest| rest.split_once('/'))
+                .and_then(|(v, slug)| Some((crate::art::Variant::parse(v)?, slug)))
+                .and_then(|(v, slug)| crate::art::find(&cfg, slug, v));
+            match found {
+                Some((path, ct)) => respond_file(req, &path, ct),
+                None => refuse(req, 404, "not_found", "no such art"),
+            }
+        }
         (Method::Get, p) if p.starts_with("/api/") => {
             let result = get_api(state, p, &q);
             match result {
@@ -322,6 +365,13 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
             )?)
             .unwrap()
         }
+        "/api/art" => {
+            let content = views::content(&store, &views::records(&cfg, &store)?)?;
+            json!({"designs": crate::art::available(
+                &cfg,
+                content.designs.iter().map(|d| d.slug.as_str()),
+            )})
+        }
         "/api/inbox" => {
             drop(store);
             let inbox = inbox::read(&cfg, &state.data, &[]);
@@ -340,6 +390,11 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
 #[derive(Deserialize)]
 struct Confirm {
     token: String,
+}
+
+#[derive(Deserialize)]
+struct LinkSuggested {
+    items: Vec<views::Suggestion>,
 }
 
 #[derive(Deserialize)]
@@ -443,6 +498,25 @@ fn post_api(state: &State, path: &str, body: Value) -> (u16, Value) {
                 Err(e) => err(500, "failed", e.to_string()),
             }
         }
+        "/api/link/suggested" => {
+            if !state.writes {
+                return err(
+                    403,
+                    "read_only",
+                    "the portal is read-only: start it with `serve --writes` to link posts".into(),
+                );
+            }
+            let l: LinkSuggested = match serde_json::from_value(body) {
+                Ok(l) => l,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            let linked = views::records(&cfg, &store)
+                .and_then(|rec| views::link_suggested(&store, &rec, &l.items));
+            match linked {
+                Ok((ok, skipped)) => (200, json!({"linked": ok, "skipped": skipped})),
+                Err(e) => err(500, "failed", e.to_string()),
+            }
+        }
         _ => err(404, "not_found", "no such route".into()),
     }
 }
@@ -533,6 +607,31 @@ mod tests {
             ..req(&Method::Get, "/api/status", Some(local), None, Some(S))
         };
         assert_eq!(gate(&cross, 8765, S).map(|x| x.0), Some(403));
+    }
+
+    /// An `<img>` cannot send the secret, so art is served without it, but
+    /// only to this listener's own pages.
+    #[test]
+    fn art_needs_no_secret_but_stays_on_this_listener() {
+        let local = "127.0.0.1:8765";
+        assert_eq!(g(Method::Get, "/art/art/lake", local, None, None), None);
+        assert_eq!(
+            g(Method::Get, "/art/art/lake", "evil.example", None, None),
+            Some(421)
+        );
+        for (site, want) in [
+            ("cross-site", Some(403)),
+            ("same-site", Some(403)),
+            ("same-origin", None),
+            ("none", None),
+        ] {
+            let r = Incoming {
+                fetch_site: Some(site),
+                ..req(&Method::Get, "/art/art/lake", Some(local), None, None)
+            };
+            assert_eq!(gate(&r, 8765, S).map(|x| x.0), want, "{site}");
+        }
+        assert_eq!(g(Method::Get, "/api/art", local, None, None), Some(403));
     }
 
     #[test]

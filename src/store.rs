@@ -124,6 +124,11 @@ const MIGRATIONS: &[&str] = &[
         at TEXT NOT NULL
     );
     "#,
+    // 2 -> 3: where a link came from. `hand` outranks every record;
+    // `suggested` (a confirmed title match) is outranked by all of them.
+    r#"
+    ALTER TABLE links ADD COLUMN source TEXT NOT NULL DEFAULT 'hand';
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -438,8 +443,8 @@ impl Store {
             Some(d) => self
                 .conn
                 .execute(
-                    "INSERT INTO links (platform, post_id, design, at) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (platform, post_id) DO UPDATE SET design = excluded.design, at = excluded.at",
+                    "INSERT INTO links (platform, post_id, design, at, source) VALUES (?1, ?2, ?3, ?4, 'hand')
+                     ON CONFLICT (platform, post_id) DO UPDATE SET design = excluded.design, at = excluded.at, source = 'hand'",
                     params![platform, post_id, d, now()],
                 )
                 .map_err(sql)?,
@@ -451,15 +456,50 @@ impl Store {
         Ok(())
     }
 
+    /// Links made by hand, as `(platform, post, design)`.
     pub fn links(&self) -> Result<Vec<(String, String, String)>, CliError> {
+        self.links_from("hand")
+    }
+
+    /// Links made by confirming a suggestion.
+    pub fn suggested_links(&self) -> Result<Vec<(String, String, String)>, CliError> {
+        self.links_from("suggested")
+    }
+
+    fn links_from(&self, source: &str) -> Result<Vec<(String, String, String)>, CliError> {
         let mut st = self
             .conn
-            .prepare("SELECT platform, post_id, design FROM links")
+            .prepare("SELECT platform, post_id, design FROM links WHERE source = ?1")
             .map_err(sql)?;
         let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(params![source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(sql)?;
         rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    /// Store confirmed suggestions in one transaction. A post that already
+    /// has a link of either kind keeps it: such an item comes back unlinked,
+    /// so a suggestion never replaces a link.
+    pub fn link_suggestions<'a>(
+        &self,
+        items: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> Result<Vec<bool>, CliError> {
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let at = now();
+        let mut done = Vec::new();
+        for (platform, post_id, design) in items {
+            let n = tx
+                .execute(
+                    "INSERT INTO links (platform, post_id, design, at, source)
+                     VALUES (?1, ?2, ?3, ?4, 'suggested')
+                     ON CONFLICT (platform, post_id) DO NOTHING",
+                    params![platform, post_id, design, at],
+                )
+                .map_err(sql)?;
+            done.push(n == 1);
+        }
+        tx.commit().map_err(sql)?;
+        Ok(done)
     }
 
     // Replies: every attempt, with the comment it answers.

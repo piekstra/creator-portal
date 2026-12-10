@@ -1,0 +1,290 @@
+//! `serve` from outside, over real HTTP on 127.0.0.1: the art routes, the
+//! art list, and linking suggestions. Every test has its own data and
+//! config, and the only platform tool is a stand-in script.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use serde_json::Value;
+
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
+
+struct Portal {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+struct Server {
+    child: Child,
+    port: u16,
+    secret: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+fn fake_youtube(dir: &Path) -> PathBuf {
+    let p = dir.join("fake-yt");
+    std::fs::write(
+        &p,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "info --json") echo '{"schema":"cli-info/v1","name":"fake","version":"1.0.0","profiles":["social/v1"]}' ;;
+  "accounts list") echo '{"schema":"account-list/v1","items":[{"platform":"youtube","id":"UCdummy","name":"Example Studio","followers":3,"following":null,"posts":1}]}' ;;
+  "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"dummyVid001","title":"Snowy Harbour","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    p
+}
+
+impl Portal {
+    /// A store with one unjoined post, "Snowy Harbour", which the fixture
+    /// calendar's design of that title suggests; art for that design.
+    fn new() -> Portal {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("gallery")).unwrap();
+        std::fs::write(root.join("gallery/snowy-harbour-art.gif"), GIF).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let cfg = serde_json::json!({
+            "plan_dir": fixtures.display().to_string(),
+            "art": [root.join("gallery/{slug}-art.gif").display().to_string()],
+            "platforms": [{"name": "youtube", "program": fake_youtube(&root).display().to_string()}]
+        });
+        std::fs::write(root.join("config.json"), cfg.to_string()).unwrap();
+        let p = Portal { _dir: dir, root };
+        let out = p.cmd().arg("snapshot").output().unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        p
+    }
+
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_creator-portal"));
+        c.env("CREATOR_PORTAL_DATA", self.root.join("data"))
+            .env("CREATOR_PORTAL_CONFIG", self.root.join("config.json"))
+            .env("PATH", "/usr/bin:/bin");
+        c
+    }
+
+    fn serve(&self, writes: bool) -> Server {
+        let mut c = self.cmd();
+        c.args(["serve", "--port", "0"]);
+        if writes {
+            c.arg("--writes");
+        }
+        let mut child = c
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stderr.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port: u16 = line
+            .split("http://127.0.0.1:")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("no address in {line:?}"));
+        let mut s = Server {
+            child,
+            port,
+            secret: String::new(),
+        };
+        let page = String::from_utf8(s.get("/", &[]).body).unwrap();
+        s.secret = page
+            .split("name=\"portal-secret\" content=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .unwrap()
+            .to_string();
+        s
+    }
+}
+
+impl Server {
+    fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+        let mut tcp = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        // HTTP/1.0: a plain body to the end of the stream, never chunked.
+        let mut req = format!(
+            "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n",
+            self.port,
+            body.len()
+        );
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        tcp.write_all(req.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        tcp.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let mut lines = head.lines();
+        let status = lines
+            .next()
+            .unwrap()
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let headers = lines
+            .filter_map(|l| l.split_once(": "))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Reply {
+            status,
+            headers,
+            body: raw[split + 4..].to_vec(),
+        }
+    }
+
+    fn get(&self, path: &str, headers: &[(&str, &str)]) -> Reply {
+        self.request("GET", path, headers, "")
+    }
+
+    fn api(&self, path: &str) -> Reply {
+        let secret = self.secret.clone();
+        self.get(path, &[("X-Portal-Secret", &secret)])
+    }
+
+    fn post(&self, path: &str, body: &str) -> Reply {
+        let origin = format!("http://127.0.0.1:{}", self.port);
+        let secret = self.secret.clone();
+        self.request(
+            "POST",
+            path,
+            &[
+                ("X-Portal-Secret", &secret),
+                ("Origin", &origin),
+                ("Content-Type", "application/json"),
+            ],
+            body,
+        )
+    }
+}
+
+#[test]
+fn art_is_an_image_of_a_known_design_for_this_page_only() {
+    let p = Portal::new();
+    let s = p.serve(false);
+
+    let r = s.get("/art/art/snowy-harbour", &[]);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, GIF);
+    assert_eq!(r.header("Content-Type"), Some("image/gif"));
+    assert_eq!(
+        r.header("Cross-Origin-Resource-Policy"),
+        Some("same-origin")
+    );
+    assert_eq!(r.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(r.header("Cache-Control"), Some("private, max-age=300"));
+
+    for path in [
+        "/art/face/snowy-harbour",
+        "/art/poster/snowy-harbour",
+        "/art/art/example-lantern",
+        "/art/art/..%2Fgallery%2Fsnowy-harbour",
+        "/art/art/",
+    ] {
+        assert_eq!(s.get(path, &[]).status, 404, "{path}");
+    }
+    assert_eq!(
+        s.get("/art/art/snowy-harbour", &[("Sec-Fetch-Site", "same-site")])
+            .status,
+        403
+    );
+
+    assert_eq!(
+        s.get("/api/art", &[]).status,
+        403,
+        "the list needs the secret"
+    );
+    let r = s.api("/api/art");
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({"designs": {"snowy-harbour": ["art"]}})
+    );
+}
+
+#[test]
+fn linking_suggestions_needs_writes_and_skips_what_no_longer_stands() {
+    let p = Portal::new();
+    let item = r#"{"platform":"youtube","post_id":"dummyVid001","design":"snowy-harbour"}"#;
+    let wrong = r#"{"platform":"youtube","post_id":"dummyVid001","design":"example-lantern"}"#;
+    {
+        let s = p.serve(false);
+        let r = s.post("/api/link/suggested", &format!(r#"{{"items":[{item}]}}"#));
+        assert_eq!(r.status, 403);
+        assert_eq!(r.json()["error"]["state"], "read_only");
+    }
+    let s = p.serve(true);
+    assert_eq!(
+        s.post("/api/link/suggested", r#"{"items":"x"}"#).status,
+        400
+    );
+    let r = s.post(
+        "/api/link/suggested",
+        &format!(r#"{{"items":[{wrong},{item}]}}"#),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["linked"].as_array().unwrap().len(), 1);
+    assert_eq!(v["skipped"][0]["design"], "example-lantern");
+
+    let c = s.api("/api/content").json();
+    let harbour = c["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["slug"] == "snowy-harbour")
+        .unwrap();
+    assert_eq!(harbour["posts"][0]["joined_by"], "suggestion");
+    assert!(c["unjoined"].as_array().unwrap().is_empty());
+
+    let again = s.post("/api/link/suggested", &format!(r#"{{"items":[{item}]}}"#));
+    assert_eq!(
+        (
+            again.json()["linked"].as_array().unwrap().len(),
+            again.json()["skipped"].as_array().unwrap().len()
+        ),
+        (0, 1),
+        "a second click links nothing twice"
+    );
+}
