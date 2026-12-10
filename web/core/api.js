@@ -1,0 +1,92 @@
+// The portal's own routes, read with this page's secret. Documents are kept
+// until Refresh (or a change) drops them, so moving between views and skins
+// reads nothing twice. The inbox is the exception that matters: reading it
+// runs every platform's tool, so it is read only when the Inbox is opened.
+
+const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.getAttribute("content") || "";
+export const SECRET = meta("portal-secret");
+export const WRITES = meta("portal-writes") === "on";
+
+export class ApiError extends Error {
+  constructor(message, state, status) {
+    super(message);
+    this.state = state;
+    this.status = status;
+  }
+}
+
+async function call(path, body) {
+  const opts = { headers: { "X-Portal-Secret": SECRET }, cache: "no-store", credentials: "same-origin" };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  let v;
+  try {
+    v = await r.json();
+  } catch {
+    throw new ApiError(`${path}: HTTP ${r.status}`, "failed", r.status);
+  }
+  if (!r.ok) {
+    const e = v?.error || { state: "failed", detail: `HTTP ${r.status}` };
+    throw new ApiError(e.detail || e.state, e.state, r.status);
+  }
+  return v;
+}
+
+const cache = new Map();
+function once(key, load) {
+  if (!cache.has(key)) {
+    const p = load().catch((e) => {
+      cache.delete(key);
+      throw e;
+    });
+    cache.set(key, p);
+  }
+  return cache.get(key);
+}
+
+/** Forget every document read so far (after Refresh or a change). */
+export function forget(prefix) {
+  for (const k of [...cache.keys()]) if (!prefix || k.startsWith(prefix)) cache.delete(k);
+}
+
+const q = (o) =>
+  Object.entries(o)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+
+export const api = {
+  status: () => once("status", () => call("/api/status")),
+  content: () => once("content", () => call("/api/content")),
+  art: () => once("art", () => call("/api/art")),
+  sparks: (days = 7) => once(`sparks:${days}`, () => call(`/api/sparks?${q({ days })}`)),
+  reception: (days = 30) => once(`reception:${days}`, () => call(`/api/reception?${q({ days })}`)),
+  calendar: (from, to) => once(`calendar:${from}:${to}`, () => call(`/api/calendar?${q({ from, to })}`)),
+  history: (platform, post) => once(`history:${platform}:${post}`, () => call(`/api/history?${q({ platform, post })}`)),
+  /** Runs every platform's tool: call only from the Inbox. */
+  inbox: () => once("inbox", () => call("/api/inbox")),
+  /** True once the inbox has been read in this page (its count can be shown). */
+  inboxRead: () => cache.has("inbox"),
+
+  snapshot: async () => {
+    const r = await call("/api/snapshot", {});
+    forget();
+    return r;
+  },
+  link: async (platform, post_id, design) => {
+    const r = await call("/api/link", { platform, post_id, design });
+    forget();
+    return r;
+  },
+  linkSuggested: async (items) => {
+    const r = await call("/api/link/suggested", { items });
+    forget();
+    return r;
+  },
+  replyPreview: (action) => call("/api/reply/preview", action),
+  replySend: (token) => call("/api/reply/send", { token }),
+};

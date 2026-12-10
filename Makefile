@@ -1,7 +1,7 @@
 BIN := creator-portal
 CARGO ?= cargo
 
-.PHONY: build release test lint fmt fmt-check clean install deps smoke verify dev
+.PHONY: build release test web-test lint fmt fmt-check clean install deps smoke verify dev
 
 # Every target that produces a binary signs it (cli-common's dev-sign.sh),
 # so its code identity stays stable between builds. creator-portal reads no
@@ -19,6 +19,11 @@ release:
 
 test:
 	$(CARGO) test --locked
+
+# The page's own logic (honesty rules, the model, addresses, chart gaps),
+# with Node's built-in test runner: no packages.
+web-test:
+	node --test tests/web/
 
 lint:
 	$(CARGO) clippy --all-targets --locked -- -D warnings
@@ -68,7 +73,7 @@ smoke: build
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"
 
-verify: fmt-check lint test smoke
+verify: fmt-check lint test web-test smoke
 
 define SIGN
 if [ -x "$$HOME/Dev/cli-common/scripts/dev-sign.sh" ]; then \

@@ -59,6 +59,8 @@ pub struct Entry {
 pub struct Calendar {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// The day the plan starts posting on each platform (YYYY-MM-DD).
+    pub starts: BTreeMap<String, String>,
     pub series: BTreeMap<String, SeriesInfo>,
     pub entries: Vec<Entry>,
 }
@@ -131,6 +133,18 @@ pub fn parse_calendar(text: &str, platforms: &[String]) -> Result<Calendar, Stri
             },
         );
     }
+    let starts = root
+        .get("platforms")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, p)| {
+            let day = p.get("start")?.as_str()?;
+            day.parse::<jiff::civil::Date>()
+                .ok()
+                .map(|d| (name.clone(), d.to_string()))
+        })
+        .collect();
     let mut entries = Vec::new();
     for e in root
         .get("entries")
@@ -178,6 +192,7 @@ pub fn parse_calendar(text: &str, platforms: &[String]) -> Result<Calendar, Stri
     }
     Ok(Calendar {
         timezone,
+        starts,
         series,
         entries,
     })
@@ -410,6 +425,8 @@ mod tests {
         let c = parse_calendar(&fixture("calendar.yaml"), &platforms()).unwrap();
         assert_eq!(c.timezone.as_deref(), Some("America/New_York"));
         assert_eq!(c.series_title("example-evenings"), "Example Evenings");
+        assert_eq!(c.starts["divoom"], "2026-11-16");
+        assert_eq!(c.starts["youtube"], "2027-01-09");
         assert_eq!(c.entries.len(), 2);
         let e = &c.entries[0];
         assert_eq!(

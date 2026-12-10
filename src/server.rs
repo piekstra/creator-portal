@@ -34,9 +34,44 @@ use crate::store::Store;
 use crate::views;
 
 const INDEX: &str = include_str!("../web/index.html");
-const APP_JS: &str = include_str!("../web/app.js");
-const CHARTS_JS: &str = include_str!("../web/charts.js");
-const APP_CSS: &str = include_str!("../web/app.css");
+
+/// Every file under web/ but the page itself, built into the binary. A test
+/// keeps this list and the folder in step.
+macro_rules! assets {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../web", $path)))),*]
+    };
+}
+const ASSETS: &[(&str, &str)] = assets![
+    "/app.js",
+    "/core/api.js",
+    "/core/art.js",
+    "/core/charts.js",
+    "/core/core.css",
+    "/core/dom.js",
+    "/core/format.js",
+    "/core/model.js",
+    "/core/router.js",
+    "/core/skin.js",
+    "/core/ui.js",
+    "/skins/console/skin.css",
+    "/skins/console/skin.js",
+    "/skins/gallery/skin.css",
+    "/skins/gallery/skin.js",
+    "/skins/panel/led.js",
+    "/skins/panel/skin.css",
+    "/skins/panel/skin.js",
+];
+
+fn asset(path: &str) -> Option<(&'static str, &'static str)> {
+    let body = ASSETS.iter().find(|(p, _)| *p == path)?.1;
+    let ct = if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else {
+        "text/javascript; charset=utf-8"
+    };
+    Some((ct, body))
+}
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
                    connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -233,13 +268,10 @@ fn handle(state: &State, mut req: Request) {
                 .replace("{{WRITES}}", if state.writes { "on" } else { "off" });
             respond(req, 200, "text/html; charset=utf-8", page)
         }
-        (Method::Get, "/app.js") => {
-            respond(req, 200, "text/javascript; charset=utf-8", APP_JS.into())
+        (Method::Get, p) if asset(p).is_some() => {
+            let (ct, body) = asset(p).unwrap_or_default();
+            respond(req, 200, ct, body.into())
         }
-        (Method::Get, "/charts.js") => {
-            respond(req, 200, "text/javascript; charset=utf-8", CHARTS_JS.into())
-        }
-        (Method::Get, "/app.css") => respond(req, 200, "text/css; charset=utf-8", APP_CSS.into()),
         (Method::Get, p) if p.starts_with("/art/") => {
             let cfg = match config(state) {
                 Ok(c) => c,
@@ -364,6 +396,10 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
                 &to,
             )?)
             .unwrap()
+        }
+        "/api/sparks" => {
+            let days = q.get("days").and_then(|d| d.parse().ok()).unwrap_or(7);
+            serde_json::to_value(views::sparks(&store, days)?).unwrap()
         }
         "/api/art" => {
             let content = views::content(&store, &views::records(&cfg, &store)?)?;
@@ -611,6 +647,78 @@ mod tests {
 
     /// An `<img>` cannot send the secret, so art is served without it, but
     /// only to this listener's own pages.
+    /// Every file under web/ is built in and served, and nothing listed is
+    /// missing; every module a script imports is one of them; every skin
+    /// the switch offers has its module and stylesheet.
+    #[test]
+    fn every_web_file_is_served_and_every_import_resolves() {
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        let mut on_disk = Vec::new();
+        let mut stack = vec![web.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    let rel = p
+                        .strip_prefix(&web)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if rel != "index.html" && !rel.ends_with(".md") {
+                        on_disk.push(format!("/{rel}"));
+                    }
+                }
+            }
+        }
+        on_disk.sort();
+        let listed: Vec<String> = ASSETS.iter().map(|(p, _)| p.to_string()).collect();
+        assert_eq!(
+            on_disk, listed,
+            "ASSETS and web/ differ (keep ASSETS sorted)"
+        );
+        for (path, body) in ASSETS {
+            let disk = std::fs::read_to_string(web.join(&path[1..])).unwrap();
+            assert_eq!(&disk, body, "{path}");
+            if !path.ends_with(".js") {
+                continue;
+            }
+            let dir = &path[..path.rfind('/').unwrap() + 1];
+            for piece in body.split(" from \"").skip(1) {
+                let target = &piece[..piece.find('"').unwrap()];
+                let mut parts: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
+                for seg in target.split('/') {
+                    match seg {
+                        "." => {}
+                        ".." => {
+                            parts.pop();
+                        }
+                        s => parts.push(s),
+                    }
+                }
+                let resolved = format!("/{}", parts.join("/"));
+                assert!(
+                    asset(&resolved).is_some(),
+                    "{path} imports {target}, which is not served"
+                );
+            }
+        }
+        let skins = asset("/core/skin.js").unwrap().1;
+        let ids: Vec<&str> = skins
+            .split("{ id: \"")
+            .skip(1)
+            .map(|x| &x[..x.find('"').unwrap()])
+            .collect();
+        assert_eq!(ids, ["gallery", "console", "panel"]);
+        for id in ids {
+            for f in ["skin.js", "skin.css"] {
+                assert!(asset(&format!("/skins/{id}/{f}")).is_some(), "{id}/{f}");
+            }
+        }
+        assert!(INDEX.contains("src=\"/app.js\"") && INDEX.contains("href=\"/core/core.css\""));
+    }
+
     #[test]
     fn art_needs_no_secret_but_stays_on_this_listener() {
         let local = "127.0.0.1:8765";

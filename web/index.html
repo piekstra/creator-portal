@@ -6,42 +6,13 @@
 <meta name="portal-secret" content="{{SECRET}}">
 <meta name="portal-writes" content="{{WRITES}}">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
 <title>Creator portal</title>
-<link rel="stylesheet" href="/app.css">
-<script src="/charts.js" defer></script>
-<script src="/app.js" defer></script>
+<link rel="stylesheet" href="/core/core.css">
+<script type="module" src="/app.js"></script>
 </head>
 <body>
-<header class="top">
-  <h1>Creator portal</h1>
-  <nav class="tabs" aria-label="Views">
-    <button type="button" data-view="content" aria-pressed="true">Content</button>
-    <button type="button" data-view="calendar" aria-pressed="false">Calendar</button>
-    <button type="button" data-view="reception" aria-pressed="false">Reception</button>
-    <button type="button" data-view="inbox" aria-pressed="false">Inbox</button>
-  </nav>
-  <div class="top-actions">
-    <span id="mode" class="mode"></span>
-    <button type="button" id="refresh" title="Read every platform now and store this hour">Refresh</button>
-  </div>
-</header>
-
-<section id="platforms" class="platforms" aria-label="Platforms"></section>
-<p id="notice" class="notice" role="status" hidden></p>
-
-<main>
-  <section id="view-content" class="view" aria-label="Content"></section>
-  <section id="view-calendar" class="view" aria-label="Calendar" hidden></section>
-  <section id="view-reception" class="view" aria-label="Reception" hidden></section>
-  <section id="view-inbox" class="view" aria-label="Inbox" hidden></section>
-</main>
-
-<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
-
-<dialog id="post-dialog" aria-labelledby="post-title">
-  <form method="dialog" class="dialog-close"><button aria-label="Close">Close</button></form>
-  <h2 id="post-title"></h2>
-  <div id="post-body"></div>
-</dialog>
+<div id="app"></div>
+<noscript>The creator portal needs JavaScript; it runs only on this computer.</noscript>
 </body>
 </html>

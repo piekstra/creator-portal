@@ -22,6 +22,16 @@ Google.
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
 
+The page comes in three looks over the same data and the same addresses,
+switched from its header and remembered in the browser with your light or
+dark choice: **Gallery**, where the animated art leads; **Console**, a dense
+workspace of sortable tables, sparklines and a command palette (⌘K); and
+**Panel**, each design in a device bezel with its numbers as read-outs.
+Every view has an address (`#/content`, `#/design/<slug>`,
+`#/post/<platform>/<id>`, `#/calendar/<date>`, `#/reception/<days>`,
+`#/inbox`), so a link from one look opens in another. The Inbox reads every
+platform only when you open it and say so.
+
 A count a platform does not report shows as "—" and is stored as null,
 never 0. Every number carries the time it was read. A chart breaks its
 line at an hour with no snapshot and shades it; nothing is interpolated.
@@ -206,7 +216,7 @@ any later ledger or calendar entry for the post outranks it.
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
-| `calendar [--from D] [--to D]` | The calendar view |
+| `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day |
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |
@@ -252,9 +262,12 @@ The other parts:
   crates with open maintenance advisories.
 - **saphyr** reads `calendar.yaml` as plain Rust. The serde_yaml family
   carries unmaintained-crate advisories.
-- **A static frontend**, embedded in the binary. It is plain JavaScript and
-  SVG with no build step and no third-party script, which is what lets the
-  CSP say `script-src 'self'`. The charts follow one design method:
+- **A static frontend**, embedded in the binary. It is plain JavaScript
+  modules and SVG with no build step and no third-party script, which is
+  what lets the CSP say `script-src 'self'`. `web/core/` is what every look
+  shares (the API, the model, number formatting, charts, art, addresses,
+  and the reply, link and refresh pieces); each look is a module and a
+  stylesheet under `web/skins/`. The charts follow one design method:
   - a fixed colour per platform, validated for colour-vision deficiency in
     light and in dark;
   - one axis per chart, and small multiples for followers;
