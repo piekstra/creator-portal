@@ -51,6 +51,7 @@ const ASSETS: &[(&str, &str)] = assets![
     "/core/dom.js",
     "/core/format.js",
     "/core/model.js",
+    "/core/player.js",
     "/core/router.js",
     "/core/skin.js",
     "/core/ui.js",
@@ -74,7 +75,8 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
 }
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-                   connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                   media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+                   frame-ancestors 'none'";
 
 /// How long a previewed reply may wait for its send.
 const CONFIRM_TTL: Duration = Duration::from_secs(10 * 60);
