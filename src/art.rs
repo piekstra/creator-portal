@@ -148,6 +148,26 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_or_an_oversized_file_is_passed_over_for_the_next_template() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a/lake.gif")).unwrap();
+        std::fs::create_dir_all(dir.path().join("b")).unwrap();
+        let big = std::fs::File::create(dir.path().join("b/lake.gif")).unwrap();
+        big.set_len(MAX_BYTES + 1).unwrap();
+        std::fs::create_dir_all(dir.path().join("c")).unwrap();
+        std::fs::write(dir.path().join("c/lake.gif"), b"GIF89a").unwrap();
+        let cfg = Config {
+            art: ["a", "b", "c"]
+                .iter()
+                .map(|d| dir.path().join(d).join("{slug}.gif").display().to_string())
+                .collect(),
+            ..Config::default()
+        };
+        let (p, _) = find(&cfg, "lake", Variant::Art).unwrap();
+        assert!(p.starts_with(dir.path().join("c")), "{}", p.display());
+    }
+
+    #[test]
     fn no_templates_means_no_art() {
         assert!(find(&Config::default(), "lake", Variant::Art).is_none());
     }

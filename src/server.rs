@@ -115,8 +115,12 @@ fn respond(req: Request, status: u16, content_type: &str, body: String) {
 /// An image from the owner's own art folders. It may be kept for a while:
 /// a design's preview changes rarely, and the grid shows dozens.
 fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
-    let Ok(file) = std::fs::File::open(path) else {
-        return refuse(req, 404, "not_found", "no such art");
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return refuse(req, 404, "not_found", "no such art")
+        }
+        Err(e) => return refuse(req, 500, "failed", &format!("cannot read the art: {e}")),
     };
     let resp = Response::from_file(file)
         .with_header(header("Content-Type", content_type))
@@ -182,6 +186,14 @@ pub fn gate(r: &Incoming, port: u16, expected_secret: &str) -> Option<(u16, &'st
     if r.fetch_site.is_some_and(|s| s == "cross-site") {
         return Some((403, "cross-site requests are refused"));
     }
+    // Art carries no secret, so only this page (or a typed address) may ask
+    // for it: not a page on another local port, which is "same-site".
+    if r.path.starts_with("/art/")
+        && r.fetch_site
+            .is_some_and(|s| s != "same-origin" && s != "none")
+    {
+        return Some((403, "art is served to this page only"));
+    }
     if r.path.starts_with("/api/") && !r.secret.is_some_and(|s| same(s, expected_secret)) {
         return Some((403, "missing or wrong portal secret"));
     }
@@ -229,11 +241,15 @@ fn handle(state: &State, mut req: Request) {
         }
         (Method::Get, "/app.css") => respond(req, 200, "text/css; charset=utf-8", APP_CSS.into()),
         (Method::Get, p) if p.starts_with("/art/") => {
+            let cfg = match config(state) {
+                Ok(c) => c,
+                Err(e) => return refuse(req, 500, "failed", &e.to_string()),
+            };
             let found = p
                 .strip_prefix("/art/")
                 .and_then(|rest| rest.split_once('/'))
                 .and_then(|(v, slug)| Some((crate::art::Variant::parse(v)?, slug)))
-                .and_then(|(v, slug)| crate::art::find(&config(state).ok()?, slug, v));
+                .and_then(|(v, slug)| crate::art::find(&cfg, slug, v));
             match found {
                 Some((path, ct)) => respond_file(req, &path, ct),
                 None => refuse(req, 404, "not_found", "no such art"),
@@ -603,11 +619,18 @@ mod tests {
             g(Method::Get, "/art/art/lake", "evil.example", None, None),
             Some(421)
         );
-        let cross = Incoming {
-            fetch_site: Some("cross-site"),
-            ..req(&Method::Get, "/art/art/lake", Some(local), None, None)
-        };
-        assert_eq!(gate(&cross, 8765, S).map(|x| x.0), Some(403));
+        for (site, want) in [
+            ("cross-site", Some(403)),
+            ("same-site", Some(403)),
+            ("same-origin", None),
+            ("none", None),
+        ] {
+            let r = Incoming {
+                fetch_site: Some(site),
+                ..req(&Method::Get, "/art/art/lake", Some(local), None, None)
+            };
+            assert_eq!(gate(&r, 8765, S).map(|x| x.0), want, "{site}");
+        }
         assert_eq!(g(Method::Get, "/api/art", local, None, None), Some(403));
     }
 

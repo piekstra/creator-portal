@@ -60,6 +60,7 @@ why it is built this way; read it first.
 the tests and an offline smoke run.
 
 - Unit tests sit beside the code. `tests/cli_surface.rs` drives the binary.
+  `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).

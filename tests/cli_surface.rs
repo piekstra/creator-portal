@@ -277,6 +277,20 @@ fn suggested_links_are_listed_then_made_only_when_confirmed() {
         v["would_link"],
         serde_json::json!([{"platform": "youtube", "post_id": "dummyVid001", "design": "snowy-harbour"}])
     );
+    assert_eq!(
+        (v["dry_run"].as_bool(), v["linked"].as_array().map(Vec::len)),
+        (Some(true), Some(0))
+    );
+    assert_eq!(
+        e.cmd()
+            .args(["link", "--suggested", "--dry-run", "--force"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2),
+        "--dry-run and --force conflict"
+    );
     let out = e.cmd().args(["link", "--suggested"]).output().unwrap();
     assert_eq!(out.status.code(), Some(6), "no terminal to ask in");
     assert_eq!(
@@ -290,6 +304,20 @@ fn suggested_links_are_listed_then_made_only_when_confirmed() {
     assert_eq!((code, v["linked"].as_array().unwrap().len()), (0, 1));
     let (_, v) = e.json(&["posts", "--unjoined"]);
     assert!(v["items"].as_array().unwrap().is_empty());
+    let (_, v) = e.json(&["posts"]);
+    assert_eq!(
+        (
+            v["items"][0]["design"].as_str(),
+            v["items"][0]["joined_by"].as_str()
+        ),
+        (Some("snowy-harbour"), Some("suggestion"))
+    );
+    let out = e.cmd().args(["link", "--suggested"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "nothing left to link: no question to ask, so no exit 6"
+    );
 }
 
 #[test]

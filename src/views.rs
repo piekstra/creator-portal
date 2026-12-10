@@ -156,6 +156,8 @@ pub struct Records {
     pub calendar: Calendar,
     pub ledger: Vec<LedgerPost>,
     pub links: Vec<(String, String, String)>,
+    /// Links made by confirming a suggestion: outranked by every record.
+    pub suggested_links: Vec<(String, String, String)>,
     /// Problems reading them, shown beside the view rather than failing it.
     pub warnings: Vec<String>,
 }
@@ -181,6 +183,7 @@ pub fn records(cfg: &Config, store: &Store) -> Result<Records, CliError> {
         calendar,
         ledger,
         links: store.links()?,
+        suggested_links: store.suggested_links()?,
         warnings,
     })
 }
@@ -237,7 +240,13 @@ pub fn posts(store: &Store, rec: &Records) -> Result<Vec<PostRow>, CliError> {
                 .map(|u| ((p.platform.clone(), u), p.id.clone()))
         })
         .collect();
-    let joins = plan::joins(&rec.links, &rec.ledger, &rec.calendar, &urls);
+    let joins = plan::joins(
+        &rec.links,
+        &rec.suggested_links,
+        &rec.ledger,
+        &rec.calendar,
+        &urls,
+    );
     let series_of = series_by_design(&rec.calendar);
     for p in &mut posts {
         if let Some(Join {
@@ -381,19 +390,31 @@ pub fn link_suggested(
     confirmed: &[Suggestion],
 ) -> Result<(Vec<Suggestion>, Vec<Suggestion>), CliError> {
     let standing = suggestions(store, rec)?;
-    let (ok, skipped): (Vec<Suggestion>, Vec<Suggestion>) = confirmed
+    let (candidates, mut skipped): (Vec<Suggestion>, Vec<Suggestion>) = confirmed
         .iter()
         .cloned()
         .partition(|s| standing.contains(s));
-    for s in &ok {
-        store.link(&s.platform, &s.post_id, Some(&s.design))?;
+    // One transaction that never replaces a link: one made meanwhile (in
+    // another tab, or from a shell) wins, and its post is reported skipped.
+    let stored = store.link_suggestions(
+        candidates
+            .iter()
+            .map(|s| (s.platform.as_str(), s.post_id.as_str(), s.design.as_str())),
+    )?;
+    let mut linked = Vec::new();
+    for (s, ok) in candidates.into_iter().zip(stored) {
+        if ok {
+            linked.push(s);
+        } else {
+            skipped.push(s);
+        }
     }
-    Ok((ok, skipped))
+    Ok((linked, skipped))
 }
 
 /// Suggest a design for each unjoined post whose title is exactly one
-/// design's title, or that title followed by " Clock Face". A title two
-/// designs share suggests nothing.
+/// design's title, or else that title followed by " Clock Face". A title
+/// two designs share suggests nothing.
 fn suggest(designs: &BTreeMap<String, Design>, unjoined: &mut [PostRow]) {
     let mut by_title: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for d in designs.values().filter(|d| d.title != d.slug) {
@@ -406,8 +427,14 @@ fn suggest(designs: &BTreeMap<String, Design>, unjoined: &mut [PostRow]) {
         let Some(title) = p.title.as_deref().map(str::trim) else {
             continue;
         };
-        let base = title.strip_suffix(" Clock Face").unwrap_or(title);
-        p.suggested = by_title.get(base).copied().flatten().map(str::to_string);
+        // The whole title first: a design may itself be called "… Clock Face".
+        let found = match by_title.get(title) {
+            Some(hit) => *hit,
+            None => title
+                .strip_suffix(" Clock Face")
+                .and_then(|base| by_title.get(base).copied().flatten()),
+        };
+        p.suggested = found.map(str::to_string);
     }
 }
 
@@ -933,6 +960,7 @@ mod tests {
                 calendar,
                 ledger,
                 links: vec![],
+                suggested_links: vec![],
                 warnings: vec![],
             },
         )
@@ -976,6 +1004,8 @@ mod tests {
             d("lantern-a", "Lantern"),
             d("lantern-b", "Lantern"),
             d("untitled", "untitled"),
+            d("lamp-face", "Lamp Clock Face"),
+            d("lamp", "Lamp"),
         ]
         .into_iter()
         .map(|d| (d.slug.clone(), d))
@@ -1006,6 +1036,7 @@ mod tests {
             post("900004", Some("snowy harbour")),
             post("900005", Some("untitled")),
             post("900006", None),
+            post("900007", Some("Lamp Clock Face")),
         ];
         suggest(&designs, &mut rows);
         let got: Vec<Option<&str>> = rows.iter().map(|p| p.suggested.as_deref()).collect();
@@ -1017,8 +1048,63 @@ mod tests {
                 None,
                 None,
                 None,
-                None
+                None,
+                Some("lamp-face"),
             ]
+        );
+    }
+
+    #[test]
+    fn only_standing_suggestions_are_linked_and_none_replaces_a_link() {
+        let (_d, mut store, rec) = setup();
+        let mut harbour = Post::new(platform::DIVOOM, "900011");
+        harbour.title = Some("Snowy Harbour".into());
+        let mut lantern = Post::new(platform::DIVOOM, "900012");
+        lantern.title = Some("Example Lantern".into());
+        store
+            .store_posts(
+                &[harbour, lantern],
+                "2026-12-10T05:00:00Z",
+                "2026-12-10T05:07:00Z",
+            )
+            .unwrap();
+        let sug = |id: &str, d: &str| Suggestion {
+            platform: "divoom".into(),
+            post_id: id.into(),
+            design: d.into(),
+        };
+        // Linked by hand after `rec` was read, as from another tab.
+        store
+            .link("divoom", "900012", Some("snowy-harbour"))
+            .unwrap();
+        let (linked, skipped) = link_suggested(
+            &store,
+            &rec,
+            &[
+                sug("900011", "snowy-harbour"),
+                sug("900002", "snowy-harbour"),
+                sug("900011", "example-lantern"),
+                sug("900099", "snowy-harbour"),
+                sug("900012", "example-lantern"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(linked, [sug("900011", "snowy-harbour")]);
+        assert_eq!(
+            skipped,
+            [
+                sug("900002", "snowy-harbour"),
+                sug("900011", "example-lantern"),
+                sug("900099", "snowy-harbour"),
+                sug("900012", "example-lantern"),
+            ],
+            "joined by the ledger, not its suggestion, no such post, linked meanwhile"
+        );
+        let link = |id: &str, d: &str| ("divoom".to_string(), id.to_string(), d.to_string());
+        assert_eq!(store.links().unwrap(), [link("900012", "snowy-harbour")]);
+        assert_eq!(
+            store.suggested_links().unwrap(),
+            [link("900011", "snowy-harbour")]
         );
     }
 

@@ -112,7 +112,7 @@ enum Command {
         #[arg(long, conflicts_with_all = ["platform", "post", "design", "remove"])]
         suggested: bool,
         /// With --suggested: list what would be linked, and link nothing.
-        #[arg(long, requires = "suggested")]
+        #[arg(long, requires = "suggested", conflicts_with = "force")]
         dry_run: bool,
         /// With --suggested: link without asking.
         #[arg(long, requires = "suggested")]
@@ -670,46 +670,57 @@ fn refusal(r: inbox::Refusal) -> CliError {
 
 fn link_suggested(cli: &Cli, dry_run: bool, force: bool) -> Result<(), CliError> {
     let cfg = config::load(cli.config.as_deref())?;
-    if !dry_run {
-        confirm::require_confirmable(force, cli.common.interactive(), "linking suggested posts")?;
-    }
     let store = open_store()?;
-    let rec = views::records(&cfg, &store)?;
-    let standing = views::suggestions(&store, &rec)?;
-    let print = |items: &[views::Suggestion]| {
+    let standing = views::suggestions(&store, &views::records(&cfg, &store)?)?;
+    let lines = |items: &[views::Suggestion]| {
         for s in items {
             println!("{} {} -> {}", s.platform, s.post_id, s.design);
         }
     };
-    if dry_run || standing.is_empty() {
+    let emit = |would: &[views::Suggestion],
+                linked: &[views::Suggestion],
+                skipped: &[views::Suggestion]| {
         output::emit(
             cli.common.json,
             "creator-portal-link-suggested",
-            json!({"would_link": standing, "linked": []}),
+            json!({"dry_run": dry_run, "would_link": would, "linked": linked, "skipped": skipped}),
             |_| {
-                print(&standing);
-                if standing.is_empty() {
+                if dry_run {
+                    lines(would);
+                }
+                if would.is_empty() {
                     println!("no suggestion stands");
+                } else if !dry_run {
+                    println!("linked {} posts", linked.len());
+                    if !skipped.is_empty() {
+                        println!(
+                            "skipped {} (no longer unjoined, or no longer suggested):",
+                            skipped.len()
+                        );
+                        lines(skipped);
+                    }
                 }
             },
         );
+    };
+    if dry_run || standing.is_empty() {
+        emit(&standing, &[], &[]);
         return Ok(());
     }
+    // A run that cannot ask stops here (exit 6), only when there is something to link.
+    confirm::require_confirmable(force, cli.common.interactive(), "linking suggested posts")?;
     if !cli.common.json {
-        print(&standing);
+        lines(&standing);
     }
     confirm::gate(
         &cli.common,
         force,
         &format!("Link these {} posts to their designs?", standing.len()),
     )?;
+    // The records again: a ledger or a link may have changed while it asked.
+    let rec = views::records(&cfg, &store)?;
     let (linked, skipped) = views::link_suggested(&store, &rec, &standing)?;
-    output::emit(
-        cli.common.json,
-        "creator-portal-link-suggested",
-        json!({"linked": linked, "skipped": skipped}),
-        |_| println!("linked {} posts", linked.len()),
-    );
+    emit(&standing, &linked, &skipped);
     Ok(())
 }
 

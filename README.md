@@ -144,9 +144,8 @@ Any web page open in your browser can send requests to a port on
 - **Changes.** A change is a `POST` of JSON carrying this page's own
   `Origin`. Cross-site fetches are refused.
 - **Art.** `/art/<art|face>/<slug>` serves a design's image without the
-  secret, since an `<img>` cannot send one. The slug must be lowercase
-  letters, digits and hyphens, the file must match a configured template
-  and be an image, and cross-site requests are refused like the rest.
+  secret, since an `<img>` cannot send one, and only to the portal's own
+  page (see SECURITY.md).
 - **Content.** The page runs under a strict Content-Security-Policy:
   scripts and styles only from the portal itself, no inline script, no
   framing. Comment text, names and captions are other people's words. They
@@ -184,7 +183,8 @@ A post is joined to its design by, in order:
 
 1. a link you made (`creator-portal link`, or the page's link form);
 2. a ledger entry;
-3. a calendar post that names its post id or address.
+3. a calendar post that names its post id or address;
+4. a suggestion you confirmed (below), shown as joined by "suggestion".
 
 The portal never infers a design from a post's own title or caption. It
 suggests, and you confirm: the calendar view offers a likely post for a
@@ -193,7 +193,8 @@ design's title (or that title and " Clock Face") carries that design as
 `suggested`. `creator-portal link --suggested` lists and links them after
 asking (`--dry-run` only lists them), and the page's Link does the same
 under `serve --writes`, each only if the post is still unjoined and still
-suggests that design.
+suggests that design. A confirmed suggestion never replaces a link, and
+any later ledger or calendar entry for the post outranks it.
 
 ## Commands
 
