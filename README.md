@@ -130,10 +130,13 @@ Two copies are kept in the data directory and change only when you ask
 - **The account's lists** (`--live`). `pixoo playlist list` and `show` sign
   in with the Keychain, which may ask for permission, so they run only when
   you ask at the screen; never from the hourly job. The page shows when
-  they were read, and which planned items each list lacks or has besides.
+  they were read, and which planned items each list lacks or has besides,
+  by title and id.
 
-The preview holds each design 25 seconds and fades through dark to the
-next. With sound on (it starts muted), it plays the design's tune, or the
+The cuts chart marks the plan tool's own threshold for a jarring cut, and
+has a table view like every chart. The preview holds each design 25
+seconds (a custom page's own time when it sets one) and fades through dark
+to the next; with reduced motion it shows stills and waits for you. With sound on (it starts muted), it plays the design's tune, or the
 playlist's soundtrack: `pixoo tune render` makes a WAV the first time one
 is asked for (offline, no sign-in) and keeps it in the data directory.
 

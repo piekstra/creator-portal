@@ -87,6 +87,7 @@ test("every address parses back to itself, and nonsense lands on Content", () =>
     { view: "calendar", date: null },
     { view: "reception", days: 7 },
     { view: "reception", days: 30 },
+    { view: "playlists" },
     { view: "inbox" },
   ]) {
     assert.deepEqual(r.parse(r.href(route)), route);
@@ -109,6 +110,10 @@ test("a line breaks at a missing hour and nothing is drawn across it", () => {
   assert.equal(c.niceMax(0), 1);
   assert.equal(c.niceMax(87), 100);
   assert.equal(c.niceMax(1234), 2000);
+  // Every tick lands on a round number: 25 splits into fives, 10 into twos.
+  for (const [max, n] of [[25, 5], [10, 5], [20, 4], [2000, 4], [50, 5], [1, 5]]) assert.equal(c.axisSteps(max), n, `axisSteps(${max})`);
+  assert.equal(c.axisSteps(25, true), 1);
+  assert.equal(c.axisSteps(50, true), 2);
 });
 
 test("the history note says where stored hours begin, or that there are none", () => {
@@ -116,4 +121,12 @@ test("the history note says where stored hours begin, or that there are none", (
   assert.equal(m.historyNote({ platform_totals: { views: [line([null, null])] }, followers: [] }), "No history stored yet.");
   assert.match(m.historyNote({ since: "2026-12-03T17:00:00Z", platform_totals: { views: [line([1, 2])] }, followers: [] }), /^From /);
   assert.match(m.historyNote({ since: "2026-12-03T17:00:00Z", history_starts: "2026-12-09T23:00:00Z", platform_totals: {}, followers: [line([16])] }), /^History starts .*nothing is stored before it\.$/);
+});
+
+test("a page plays forwards, or forwards and back without repeating its ends", async () => {
+  const p = await core("player.js");
+  assert.deepEqual(p.sequence(4, false), [0, 1, 2, 3]);
+  assert.deepEqual(p.sequence(4, true), [0, 1, 2, 3, 2, 1]);
+  assert.deepEqual(p.sequence(2, true), [0, 1]);
+  assert.deepEqual(p.sequence(0, true), []);
 });

@@ -11,6 +11,7 @@ import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, sho
 import { artImg, artUrl } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, WRITES } from "../../core/ui.js";
 import { led, logo } from "./led.js";
+import { playlistsView } from "../../core/playlists.js";
 
 // The browser's append prints a null child as the word "null"; these skip it.
 const add = (el, ...kids) => append(el, kids);
@@ -1033,7 +1034,14 @@ function updateBadge() {
 
 // ---- the skin ---------------------------------------------------------------------------
 
-const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, inbox: viewInbox };
+function viewPlaylists(main) {
+  add(main, viewHead("Playlists", "Each playlist and custom page played the way the panel plays it, with what its posts have gathered and how big each cut between designs is.", []));
+  const body = h("div", { class: "pn-pl" });
+  add(main, body);
+  playlistsView(body, M, { reload: CTX.reload });
+}
+
+const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, inbox: viewInbox };
 let mainEl = null;
 let channelsEl = null;
 let tabsEls = [];

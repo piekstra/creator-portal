@@ -210,3 +210,32 @@
   .cp-player-veil { transition: none; }
   .cp-player-fill.cp-run { animation: none; }
 }
+
+/* ---- the Playlists view (each skin adds its own surface) ---- */
+.cp-pl { display: grid; gap: 20px; }
+.cp-pl-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cp-pl-head p { margin: 0; }
+.cp-pl-problems { margin: 0; padding-left: 1.2em; }
+.cp-pl-list { display: grid; gap: 14px; }
+.cp-pl-grid { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.cp-pl-info { display: grid; gap: 8px; min-width: 0; }
+.cp-pl-info h2 { margin: 0; font-size: 1.35em; }
+.cp-pl-info p { margin: 0; }
+.cp-pl-kind { color: var(--text-2); font-size: .78em; letter-spacing: .06em; text-transform: uppercase; }
+.cp-pl-totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.cp-pl-totals .cp-num { font-weight: 600; font-variant-numeric: tabular-nums; }
+.cp-pl-strip { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+.cp-pl-item a, .cp-pl-item > span { display: block; border-radius: 5px; }
+.cp-pl-item a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cp-pl-thumb { width: 34px; height: 34px; border-radius: 5px; overflow: hidden; display: grid; place-items: center; background: #0c0b0a; }
+.cp-pl-thumb img, .cp-pl-thumb canvas { width: 100%; height: 100%; image-rendering: pixelated; object-fit: cover; }
+.cp-pl-thumb .cp-art-label { color: #8c8c8c; font-size: 10px; }
+.cp-pl-unstored .cp-pl-thumb { opacity: .45; }
+.cp-pl-suggested .cp-pl-thumb { outline: 1px dashed var(--text-2); outline-offset: 1px; }
+.cp-pl-live ul { margin: 4px 0 0; padding-left: 1.2em; }
+@media (max-width: 720px) {
+  .cp-pl-grid { grid-template-columns: minmax(0, 1fr); }
+  .cp-pl-stage { max-width: 320px; }
+}
+.cp-chart .cp-rule { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 4 3; }
+.cp-chart .cp-rule-label { fill: var(--text-2); font-size: 11px; }

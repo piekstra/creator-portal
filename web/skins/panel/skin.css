@@ -456,8 +456,8 @@ svg.led.pn-screen-led .on { fill: #ffddb0; filter: drop-shadow(0 0 3px rgba(255,
 @media (max-width: 640px) {
   .pn-top { position: static; padding: 10px 14px; gap: 10px; }
   .pn-brand-name { font-size: 14px; }
-  .pn .cp-refresh { width: 34px; height: 34px; padding: 0; justify-content: center; }
-  .pn .cp-refresh span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .pn-actions .cp-refresh { width: 34px; height: 34px; padding: 0; justify-content: center; }
+  .pn-actions .cp-refresh span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .pn-channels { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
   .pn-channel { flex: none; }
   .pn-tabs { order: 3; width: 100%; overflow-x: auto; }

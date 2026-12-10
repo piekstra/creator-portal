@@ -11,6 +11,7 @@ import { sum, oldest, latest, earliest, lineFor, followersFor, historyNote } fro
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, legend } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts } from "../../core/ui.js";
+import { playlistsView } from "../../core/playlists.js";
 
 // ---- icons: the core set plus Gallery's own ---------------------------------------
 
@@ -28,6 +29,7 @@ const NAV = [
   ["content", "Content", "grid"],
   ["calendar", "Calendar", "calendar"],
   ["reception", "Reception", "chart"],
+  ["playlists", "Playlists", "list"],
   ["inbox", "Inbox", "inbox"],
 ];
 const SLOT = {
@@ -260,7 +262,7 @@ export function mount(root, ctx) {
       token++;
       const v = h("div", { class: "g-view", "data-view": t });
       main.replaceChildren(v);
-      view = ({ content, calendar, reception, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
+      view = ({ content, calendar, reception, playlists, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
       window.scrollTo({ top: scroll });
     } else if (!isSheet) {
       view.update(r);
@@ -278,6 +280,16 @@ export function mount(root, ctx) {
       drawChrome();
     }
     inboxBadge();
+  }
+
+  // ---- Playlists -------------------------------------------------------------------
+
+  function playlists(v) {
+    v.append(pageHead("Playlists", "Each playlist and custom page played the way the panel plays it, with what its posts have gathered and how big each cut between designs is."));
+    const body = h("div", { class: "g-pl" });
+    v.append(body);
+    playlistsView(body, m, { reload: ctx.reload });
+    return null;
   }
 
   // ---- Content ---------------------------------------------------------------------

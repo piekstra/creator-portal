@@ -494,8 +494,8 @@ a.g-tile:hover .g-pill-flag, a.g-tile:focus-visible .g-pill-flag, .g-pill-flag.g
   .g-soon, .g-strip-soon-label { display: none; }
   .g-brand-name { display: none; }
   .g-mode { display: none; }
-  .cp-refresh span { display: none; }
-  .cp-refresh { width: 34px; padding: 0; justify-content: center; }
+  .g-bar-end .cp-refresh span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .g-bar-end .cp-refresh { width: 34px; padding: 0; justify-content: center; }
   .g-nav a { padding: 6px 10px; }
   .g-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 14px; }
   .g-grid-small { grid-template-columns: minmax(0, 1fr); }

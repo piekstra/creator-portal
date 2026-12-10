@@ -150,6 +150,8 @@ enum PlaylistsCmd {
     /// and with --live read the account's own lists, which signs in with
     /// the Pixoo tool and may ask for the Keychain: run it at the screen.
     Refresh {
+        /// Also read the account's own lists with the Pixoo tool (its
+        /// sign-in may ask for the Keychain).
         #[arg(long)]
         live: bool,
     },

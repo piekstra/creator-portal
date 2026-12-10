@@ -201,9 +201,17 @@ pub struct Live {
     pub count: Option<i64>,
     pub items: usize,
     /// In the plan, not on the account.
-    pub missing: Vec<String>,
+    pub missing: Vec<Named>,
     /// On the account, not in the plan.
-    pub extra: Vec<String>,
+    pub extra: Vec<Named>,
+}
+
+/// An item by its post id, with the title the plan or the account gives it.
+#[derive(Debug, Serialize)]
+pub struct Named {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 // ---- reading -----------------------------------------------------------------------
@@ -433,25 +441,33 @@ pub fn view(
                 .find(|l| l["name"].as_str().map(str::trim) == Some(pl.name.trim()))
         });
         let live = live_list.and_then(|l| {
-            let on: Vec<String> = l["items"]
+            let on: Vec<Named> = l["items"]
                 .as_array()?
                 .iter()
-                .filter_map(|i| i["gallery_id"].as_i64().map(|n| n.to_string()))
+                .filter_map(|i| {
+                    Some(Named {
+                        id: i["gallery_id"].as_i64()?.to_string(),
+                        title: i["title"].as_str().map(String::from),
+                    })
+                })
                 .collect();
             let planned: Vec<&str> = its.iter().filter_map(|i| i.post_id.as_deref()).collect();
             Some(Live {
                 play_id: l["play_id"].as_i64()?,
                 count: l["count"].as_i64(),
                 items: on.len(),
-                missing: planned
+                missing: its
                     .iter()
-                    .filter(|id| !on.iter().any(|o| o == *id))
-                    .map(|s| s.to_string())
+                    .filter_map(|i| Some((i.post_id.as_deref()?, i)))
+                    .filter(|(id, _)| !on.iter().any(|o| o.id == *id))
+                    .map(|(id, i)| Named {
+                        id: id.to_string(),
+                        title: i.title.clone(),
+                    })
                     .collect(),
                 extra: on
-                    .iter()
-                    .filter(|o| !planned.contains(&o.as_str()))
-                    .cloned()
+                    .into_iter()
+                    .filter(|o| !planned.contains(&o.id.as_str()))
                     .collect(),
             })
         });

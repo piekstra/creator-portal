@@ -188,12 +188,12 @@ fn refresh_measures_cuts_without_signing_in_and_reads_the_account_only_with_live
     assert_eq!(live["play_id"], 7001);
     assert_eq!(
         live["missing"],
-        json!(["900002", "900099"]),
+        json!([{"id": "900002", "title": "Snowy Harbour"}, {"id": "900099"}]),
         "planned, not on the account"
     );
     assert_eq!(
         live["extra"],
-        json!(["900050"]),
+        json!([{"id": "900050", "title": "Example Elsewhere"}]),
         "on the account, not planned"
     );
 }

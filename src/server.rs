@@ -52,6 +52,7 @@ const ASSETS: &[(&str, &str)] = assets![
     "/core/format.js",
     "/core/model.js",
     "/core/player.js",
+    "/core/playlists.js",
     "/core/router.js",
     "/core/skin.js",
     "/core/ui.js",

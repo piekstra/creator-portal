@@ -158,15 +158,24 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
     e.preventDefault();
   });
 
+  function stop() {
+    clearTimeout(timer);
+    clearTimeout(fading);
+    clearInterval(watch);
+    playing = false;
+    audio?.pause();
+    audio = null;
+    audioId = null;
+  }
+  // A skin replaces its view without telling the pieces inside it: once the
+  // player has been on the page and leaves it, it stops itself and its sound.
+  let seen = false;
+  const watch = setInterval(() => {
+    if (el.isConnected) seen = true;
+    else if (seen) stop();
+  }, 500);
+
   draw();
   schedule();
-  return {
-    el,
-    stop() {
-      clearTimeout(timer);
-      clearTimeout(fading);
-      audio?.pause();
-      audio = null;
-    },
-  };
+  return { el, stop };
 }

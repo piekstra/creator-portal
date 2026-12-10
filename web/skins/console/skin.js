@@ -12,6 +12,7 @@ import { sum, sums, oldest, latest, historyNote } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog } from "../../core/ui.js";
+import { playlistsView } from "../../core/playlists.js";
 
 // A platform with nothing yet says when the plan starts it, instead of zeros.
 const startLabel = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -22,6 +23,7 @@ const VIEWS = [
   ["content", "Content", ICONS.grid],
   ["calendar", "Calendar", ICONS.calendar],
   ["reception", "Reception", ICONS.chart],
+  ["playlists", "Playlists", ICONS.list],
   ["inbox", "Inbox", ICONS.inbox],
 ];
 
@@ -149,6 +151,7 @@ const TITLES = {
   content: () => ["Content", `${plural(M.posts.length, "post")} · ${plural(M.live.length, "design")} with posts`],
   calendar: () => ["Calendar", "The plan against what went out"],
   reception: () => ["Reception", "How posts are received over time"],
+  playlists: () => ["Playlists", "What the panel plays, and how each list is received"],
   inbox: () => ["Inbox", "Comments waiting for an answer"],
 };
 
@@ -1601,7 +1604,13 @@ function onKey(e) {
 
 // ---- views and the skin's contract --------------------------------------------------
 
-const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, inbox: inboxView };
+function playlistsPage(root) {
+  const box = h("div", { class: "pl-wrap" });
+  root.append(box);
+  playlistsView(box, M, { reload: CTX.reload });
+}
+
+const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, inbox: inboxView };
 
 function drawView(keepScroll = false) {
   token++;
