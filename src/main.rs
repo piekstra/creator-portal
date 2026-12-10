@@ -96,15 +96,27 @@ enum Command {
     /// Reply to a comment: re-reads its thread, shows the platform tool's
     /// dry run, and sends once confirmed (--force when not interactive).
     Reply(ReplyArgs),
-    /// Join a post to a design by hand (or --remove the join).
+    /// Join a post to a design by hand (or --remove the join), or with
+    /// --suggested every unjoined post whose title is exactly a design's.
     Link {
-        platform: String,
-        post: String,
+        #[arg(required_unless_present = "suggested")]
+        platform: Option<String>,
+        #[arg(required_unless_present = "suggested")]
+        post: Option<String>,
         /// The design's slug.
         design: Option<String>,
         /// Remove the hand-made join.
         #[arg(long, conflicts_with = "design")]
         remove: bool,
+        /// Link every standing suggestion (`posts --unjoined` lists them).
+        #[arg(long, conflicts_with_all = ["platform", "post", "design", "remove"])]
+        suggested: bool,
+        /// With --suggested: list what would be linked, and link nothing.
+        #[arg(long, requires = "suggested")]
+        dry_run: bool,
+        /// With --suggested: link without asking.
+        #[arg(long, requires = "suggested")]
+        force: bool,
     },
     /// Lift a platform's hold so scheduled snapshots call it again.
     Release { platform: String },
@@ -370,10 +382,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 cfg.platform(p)?;
             }
             let store = open_store()?;
-            let posts: Vec<views::PostRow> = views::posts(&store, &views::records(&cfg, &store)?)?
+            let rec = views::records(&cfg, &store)?;
+            // The unjoined come from the content view, which suggests designs.
+            let all = if *unjoined {
+                views::content(&store, &rec)?.unjoined
+            } else {
+                views::posts(&store, &rec)?
+            };
+            let posts: Vec<views::PostRow> = all
                 .into_iter()
                 .filter(|p| platform.as_ref().is_none_or(|x| *x == p.platform))
-                .filter(|p| !unjoined || p.design.is_none())
                 .collect();
             output::emit(
                 json_mode,
@@ -505,11 +523,21 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         }
         Command::Reply(a) => reply(cli, a),
         Command::Link {
+            suggested: true,
+            dry_run,
+            force,
+            ..
+        } => link_suggested(cli, *dry_run, *force),
+        Command::Link {
             platform,
             post,
             design,
             remove,
+            ..
         } => {
+            let (Some(platform), Some(post)) = (platform, post) else {
+                return Err(CliError::Usage("name the platform and the post".into()));
+            };
             if design.is_none() && !remove {
                 return Err(CliError::Usage("name the design, or pass --remove".into()));
             }
@@ -638,6 +666,51 @@ fn refusal(r: inbox::Refusal) -> CliError {
         "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
         _ => CliError::Other(msg),
     }
+}
+
+fn link_suggested(cli: &Cli, dry_run: bool, force: bool) -> Result<(), CliError> {
+    let cfg = config::load(cli.config.as_deref())?;
+    if !dry_run {
+        confirm::require_confirmable(force, cli.common.interactive(), "linking suggested posts")?;
+    }
+    let store = open_store()?;
+    let rec = views::records(&cfg, &store)?;
+    let standing = views::suggestions(&store, &rec)?;
+    let print = |items: &[views::Suggestion]| {
+        for s in items {
+            println!("{} {} -> {}", s.platform, s.post_id, s.design);
+        }
+    };
+    if dry_run || standing.is_empty() {
+        output::emit(
+            cli.common.json,
+            "creator-portal-link-suggested",
+            json!({"would_link": standing, "linked": []}),
+            |_| {
+                print(&standing);
+                if standing.is_empty() {
+                    println!("no suggestion stands");
+                }
+            },
+        );
+        return Ok(());
+    }
+    if !cli.common.json {
+        print(&standing);
+    }
+    confirm::gate(
+        &cli.common,
+        force,
+        &format!("Link these {} posts to their designs?", standing.len()),
+    )?;
+    let (linked, skipped) = views::link_suggested(&store, &rec, &standing)?;
+    output::emit(
+        cli.common.json,
+        "creator-portal-link-suggested",
+        json!({"linked": linked, "skipped": skipped}),
+        |_| println!("linked {} posts", linked.len()),
+    );
+    Ok(())
 }
 
 fn reply(cli: &Cli, a: &ReplyArgs) -> Result<(), CliError> {

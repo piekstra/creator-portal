@@ -186,8 +186,14 @@ A post is joined to its design by, in order:
 2. a ledger entry;
 3. a calendar post that names its post id or address.
 
-The portal never infers a design from a post's own title or caption. The
-calendar view suggests a likely post, and you confirm it.
+The portal never infers a design from a post's own title or caption. It
+suggests, and you confirm: the calendar view offers a likely post for a
+planned slot, and a post no record joins whose title is exactly one
+design's title (or that title and " Clock Face") carries that design as
+`suggested`. `creator-portal link --suggested` lists and links them after
+asking (`--dry-run` only lists them), and the page's Link does the same
+under `serve --writes`, each only if the post is still unjoined and still
+suggests that design.
 
 ## Commands
 
@@ -203,6 +209,7 @@ calendar view suggests a likely post, and you confirm it.
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |
+| `link --suggested [--dry-run \| --force]` | Link every unjoined post to the design its title names |
 | `release <platform>` | Lift a hold |
 | `backup` | Copy the store now |
 | `schedule install \| remove \| status` | The hourly job |

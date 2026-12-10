@@ -137,6 +137,12 @@ pub struct PostRow {
     pub variant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<String>,
+    /// For a post no record joins: the one design whose title is exactly
+    /// the post's (or the post's without " Clock Face"). A suggestion the
+    /// person confirms with `link --suggested` or the page's Link, never a
+    /// join by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     pub counts: PostCounts,
     /// When the counts were read.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +222,7 @@ pub fn posts(store: &Store, rec: &Records) -> Result<Vec<PostRow>, CliError> {
                 },
                 design: None,
                 joined_by: None,
+                suggested: None,
                 variant: None,
                 series: None,
             })
@@ -328,6 +335,7 @@ pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
             None => unjoined.push(p),
         }
     }
+    suggest(&designs, &mut unjoined);
     let mut designs: Vec<Design> = designs.into_values().collect();
     designs.sort_by(|a, b| {
         let newest = |d: &Design| d.posts.iter().filter_map(|p| p.published_at.clone()).max();
@@ -338,6 +346,69 @@ pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
         unjoined,
         warnings: rec.warnings.clone(),
     })
+}
+
+/// One standing suggestion: an unjoined post and the design its title names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Suggestion {
+    pub platform: String,
+    pub post_id: String,
+    pub design: String,
+}
+
+/// Every suggestion standing now, newest post first.
+pub fn suggestions(store: &Store, rec: &Records) -> Result<Vec<Suggestion>, CliError> {
+    Ok(content(store, rec)?
+        .unjoined
+        .into_iter()
+        .filter_map(|p| {
+            Some(Suggestion {
+                design: p.suggested?,
+                platform: p.platform,
+                post_id: p.id,
+            })
+        })
+        .collect())
+}
+
+/// Link the posts the person confirmed, each only if it is still unjoined
+/// and still suggests that design: a page shown before a ledger caught up,
+/// or before another link, links nothing it no longer showed. Returns the
+/// ones linked and the ones skipped.
+pub fn link_suggested(
+    store: &Store,
+    rec: &Records,
+    confirmed: &[Suggestion],
+) -> Result<(Vec<Suggestion>, Vec<Suggestion>), CliError> {
+    let standing = suggestions(store, rec)?;
+    let (ok, skipped): (Vec<Suggestion>, Vec<Suggestion>) = confirmed
+        .iter()
+        .cloned()
+        .partition(|s| standing.contains(s));
+    for s in &ok {
+        store.link(&s.platform, &s.post_id, Some(&s.design))?;
+    }
+    Ok((ok, skipped))
+}
+
+/// Suggest a design for each unjoined post whose title is exactly one
+/// design's title, or that title followed by " Clock Face". A title two
+/// designs share suggests nothing.
+fn suggest(designs: &BTreeMap<String, Design>, unjoined: &mut [PostRow]) {
+    let mut by_title: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for d in designs.values().filter(|d| d.title != d.slug) {
+        by_title
+            .entry(d.title.trim())
+            .and_modify(|s| *s = None)
+            .or_insert(Some(d.slug.as_str()));
+    }
+    for p in unjoined.iter_mut() {
+        let Some(title) = p.title.as_deref().map(str::trim) else {
+            continue;
+        };
+        let base = title.strip_suffix(" Clock Face").unwrap_or(title);
+        p.suggested = by_title.get(base).copied().flatten().map(str::to_string);
+    }
 }
 
 /// A post's counts at every hour from its first snapshot to its last; an
@@ -887,6 +958,67 @@ mod tests {
         assert_eq!(
             c.unjoined.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             ["900009"]
+        );
+    }
+
+    #[test]
+    fn an_exact_title_suggests_a_design_and_a_shared_title_suggests_none() {
+        let d = |slug: &str, title: &str| Design {
+            slug: slug.into(),
+            title: title.into(),
+            series: None,
+            series_title: None,
+            planned: vec![],
+            posts: vec![],
+        };
+        let designs: BTreeMap<String, Design> = [
+            d("snowy-harbour", "Snowy Harbour"),
+            d("lantern-a", "Lantern"),
+            d("lantern-b", "Lantern"),
+            d("untitled", "untitled"),
+        ]
+        .into_iter()
+        .map(|d| (d.slug.clone(), d))
+        .collect();
+        let post = |id: &str, title: Option<&str>| PostRow {
+            platform: "divoom".into(),
+            id: id.into(),
+            url: None,
+            title: title.map(str::to_string),
+            caption: None,
+            kind: None,
+            visibility: None,
+            published_at: None,
+            scheduled_at: None,
+            design: None,
+            joined_by: None,
+            suggested: None,
+            variant: None,
+            series: None,
+            counts: PostCounts::default(),
+            as_of: None,
+            last_seen: String::new(),
+        };
+        let mut rows = vec![
+            post("900001", Some("Snowy Harbour")),
+            post("900002", Some("Snowy Harbour Clock Face")),
+            post("900003", Some("Lantern")),
+            post("900004", Some("snowy harbour")),
+            post("900005", Some("untitled")),
+            post("900006", None),
+        ];
+        suggest(&designs, &mut rows);
+        let got: Vec<Option<&str>> = rows.iter().map(|p| p.suggested.as_deref()).collect();
+        assert_eq!(
+            got,
+            [
+                Some("snowy-harbour"),
+                Some("snowy-harbour"),
+                None,
+                None,
+                None,
+                None
+            ]
         );
     }
 

@@ -256,6 +256,42 @@ fn settings_round_trip_and_ledgers_are_listed() {
     assert_eq!(e.json(&["ledger", "remove", "~/nope.json"]).0, 4);
 }
 
+/// A post whose title is a design's is suggested, never joined, until the
+/// person links it: --dry-run lists it, a run that cannot ask exits 6, and
+/// --force links it.
+#[test]
+fn suggested_links_are_listed_then_made_only_when_confirmed() {
+    let e = Env::new();
+    let cli = fake_cli(&e.root);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    e.write_config(serde_json::json!({
+        "plan_dir": fixtures.display().to_string(),
+        "platforms": [{"name": "youtube", "program": cli.display().to_string()}]
+    }));
+    assert_eq!(e.json(&["snapshot"]).0, 0);
+    let (_, v) = e.json(&["posts", "--unjoined"]);
+    assert_eq!(v["items"][0]["suggested"], "snowy-harbour");
+    let (code, v) = e.json(&["link", "--suggested", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        v["would_link"],
+        serde_json::json!([{"platform": "youtube", "post_id": "dummyVid001", "design": "snowy-harbour"}])
+    );
+    let out = e.cmd().args(["link", "--suggested"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(6), "no terminal to ask in");
+    assert_eq!(
+        e.json(&["posts", "--unjoined"]).1["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (code, v) = e.json(&["link", "--suggested", "--force"]);
+    assert_eq!((code, v["linked"].as_array().unwrap().len()), (0, 1));
+    let (_, v) = e.json(&["posts", "--unjoined"]);
+    assert!(v["items"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn a_snapshot_through_a_platform_cli_feeds_every_view() {
     let e = Env::new();

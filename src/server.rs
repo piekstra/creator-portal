@@ -377,6 +377,11 @@ struct Confirm {
 }
 
 #[derive(Deserialize)]
+struct LinkSuggested {
+    items: Vec<views::Suggestion>,
+}
+
+#[derive(Deserialize)]
 struct LinkBody {
     platform: String,
     post_id: String,
@@ -474,6 +479,25 @@ fn post_api(state: &State, path: &str, body: Value) -> (u16, Value) {
                 l.design.as_deref().filter(|d| !d.is_empty()),
             ) {
                 Ok(()) => (200, json!({"linked": l.design})),
+                Err(e) => err(500, "failed", e.to_string()),
+            }
+        }
+        "/api/link/suggested" => {
+            if !state.writes {
+                return err(
+                    403,
+                    "read_only",
+                    "the portal is read-only: start it with `serve --writes` to link posts".into(),
+                );
+            }
+            let l: LinkSuggested = match serde_json::from_value(body) {
+                Ok(l) => l,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            let linked = views::records(&cfg, &store)
+                .and_then(|rec| views::link_suggested(&store, &rec, &l.items));
+            match linked {
+                Ok((ok, skipped)) => (200, json!({"linked": ok, "skipped": skipped})),
                 Err(e) => err(500, "failed", e.to_string()),
             }
         }
