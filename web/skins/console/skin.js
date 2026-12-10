@@ -276,6 +276,12 @@ function openLink(p) {
   d.querySelector("input")?.focus();
 }
 
+/** A row click opens what the row's link opens, unless the click was on a control inside it. */
+const rowClick = (action) => (e) => {
+  if (e.target.closest("a, button, input, select, textarea, label")) return;
+  action();
+};
+
 function postRow(p, { indent = false, linkCol = false, sparkCells }) {
   const sub = p.design
     ? h("div", { class: "s" }, `${p.designTitle || M.titleOf(p.design)} · joined by ${p.joined_by || "a record"}`)
@@ -291,14 +297,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
     "tr",
     {
       class: ["row", sel ? "selected" : ""],
-      tabindex: "0",
-      "aria-label": `${p.title || p.id}, ${pname(p.platform)}`,
-      onclick: open,
-      onkeydown: (e) => {
-        if (e.key !== "Enter" || e.target !== e.currentTarget) return;
-        e.preventDefault();
-        open();
-      },
+      onclick: rowClick(open),
     },
     h(
       "td",
@@ -314,7 +313,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
           h(
             "div",
             { class: "t" },
-            p.title || p.id,
+            h("a", { class: "row-link", href: href({ view: "post", platform: p.platform, id: p.id }) }, p.title || p.id),
             p.variant ? h("span", { class: "variant" }, p.variant === "face" ? "clock face" : p.variant) : null,
             p.visibility && p.visibility !== "public" ? h("span", { class: "variant" }, p.visibility) : null,
           ),
@@ -365,18 +364,8 @@ function groupRow(d, posts, redraw) {
   const tr = h(
     "tr",
     {
-      class: "group",
-      "aria-expanded": String(open),
-      tabindex: "0",
-      id: `g-${d.slug}`,
-      onclick: toggle,
-      onkeydown: (e) => {
-        if (e.target !== tr) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          toggle();
-        }
-      },
+      class: ["group", open ? "open" : ""],
+      onclick: rowClick(toggle),
     },
     h(
       "td",
@@ -384,12 +373,27 @@ function groupRow(d, posts, redraw) {
       h(
         "div",
         { class: "post-cell" },
-        h("span", { class: "chev", "aria-hidden": "true" }, "›"),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "chev-btn",
+            id: `g-${d.slug}`,
+            "aria-expanded": String(open),
+            "aria-label": `${d.title}: ${open ? "hide" : "show"} its ${plural(posts.length, "post")}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              toggle();
+              document.getElementById(`g-${d.slug}`)?.focus();
+            },
+          },
+          h("span", { class: "chev", "aria-hidden": "true" }, "›"),
+        ),
         designThumb(d.slug, "thumb lg"),
         h(
           "div",
           { class: "post-text" },
-          h("div", { class: "t" }, h("a", { href: href({ view: "design", slug: d.slug }), onclick: (e) => e.stopPropagation(), title: "Open this design" }, d.title)),
+          h("div", { class: "t" }, h("a", { href: href({ view: "design", slug: d.slug }), title: "Open this design" }, d.title)),
           h("div", { class: "s" }, `${plural(posts.length, "post")} · ${d.slug}`),
         ),
       ),
@@ -718,17 +722,8 @@ function designDrawer(slug) {
                 const open = () => go({ view: "post", platform: p.platform, id: p.id });
                 return h(
                   "tr",
-                  {
-                    class: "row",
-                    tabindex: "0",
-                    onclick: open,
-                    onkeydown: (e) => {
-                      if (e.key !== "Enter") return;
-                      e.preventDefault();
-                      open();
-                    },
-                  },
-                  h("td", { class: "title" }, p.title || p.id, p.variant ? h("span", { class: "variant" }, p.variant === "face" ? "clock face" : p.variant) : null),
+                  { class: "row", onclick: rowClick(open) },
+                  h("td", { class: "title" }, h("a", { class: "row-link", href: href({ view: "post", platform: p.platform, id: p.id }) }, p.title || p.id), p.variant ? h("span", { class: "variant" }, p.variant === "face" ? "clock face" : p.variant) : null),
                   h("td", {}, platformTag(p.platform)),
                   ...["views", "likes", "comments"].map((mt) => h("td", { class: "num" }, num(p.counts?.[mt]))),
                   h("td", { class: ["asof-cell", isStale(p.as_of) ? "stale" : ""], title: p.as_of ? when(p.as_of) : undefined }, ago(p.as_of)),
@@ -1004,7 +999,7 @@ function calendarView(root) {
           if (!byDay.has(d)) byDay.set(d, []);
           byDay.get(d).push({ e, sl });
         }
-      const strip = h("div", { class: "strip", role: "grid", "aria-label": "Five weeks" });
+      const strip = h("div", { class: "strip", role: "group", "aria-label": "Five weeks" });
       for (const dn of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) strip.append(h("div", { class: "dow", "aria-hidden": "true" }, dn));
       for (let i = 0; i < 35; i++) {
         const d = addDays(start, i);
@@ -1503,15 +1498,20 @@ function paletteItems() {
   const ps = M.posts.map((p) => ({ group: "Posts", label: p.title || p.id, hint: `${pname(p.platform)} · ${p.id}`, post: p, go: () => go({ view: "post", platform: p.platform, id: p.id }) }));
   return [...views, ...ds, ...ps];
 }
+// A native modal dialog: the page behind it is inert, Escape closes it, and
+// focus goes back to whatever opened it.
+let palReturn = null;
 function openPalette() {
-  el.palette.hidden = false;
+  if (el.palette.open) return;
+  palReturn = document.activeElement;
   el.palInput.value = "";
   palSel = 0;
   drawPalette();
+  el.palette.showModal();
   el.palInput.focus();
 }
 function closePalette() {
-  if (el.palette) el.palette.hidden = true;
+  if (el.palette?.open) el.palette.close();
 }
 function drawPalette() {
   const q = el.palInput.value.trim().toLowerCase();
@@ -1551,7 +1551,8 @@ function drawPalette() {
       );
     }
   }
-  if (!palShown.length) el.palList.append(h("li", { class: "group" }, "Nothing matches."));
+  if (!palShown.length) el.palList.append(h("li", { class: "group", role: "presentation" }, "Nothing matches."));
+  el.palInput.setAttribute("aria-expanded", String(palShown.length > 0));
   markPal();
 }
 function markPal() {
@@ -1560,17 +1561,19 @@ function markPal() {
   if (opts[palSel]) {
     el.palInput.setAttribute("aria-activedescendant", opts[palSel].id);
     opts[palSel].scrollIntoView({ block: "nearest" });
+  } else {
+    el.palInput.removeAttribute("aria-activedescendant");
   }
 }
 
 function onKey(e) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
-    if (el.palette.hidden) openPalette();
-    else closePalette();
+    if (el.palette.open) closePalette();
+    else openPalette();
     return;
   }
-  const pal = !el.palette.hidden;
+  const pal = el.palette.open;
   if (e.key === "Escape") {
     if (document.querySelector("dialog[open]")) return;
     if (pal) closePalette();
@@ -1627,24 +1630,28 @@ export function mount(root, ctx) {
   el.view = h("main", { class: "view", tabindex: "-1" });
   el.scrim = h("div", { class: "scrim", hidden: true, onclick: closeDrawer });
   el.drawer = h("aside", { class: "drawer", hidden: true, "aria-label": "Detail" });
-  el.palInput = h("input", { type: "text", placeholder: "Search designs, posts and views", autocomplete: "off", "aria-label": "Jump to", role: "combobox", "aria-expanded": "true", "aria-controls": "cs-pal-list" });
+  el.palInput = h("input", { type: "text", placeholder: "Search designs, posts and views", autocomplete: "off", "aria-label": "Jump to", role: "combobox", "aria-expanded": "false", "aria-controls": "cs-pal-list", "aria-autocomplete": "list" });
   el.palInput.addEventListener("input", () => {
     palSel = 0;
     drawPalette();
   });
   el.palList = h("ul", { role: "listbox", id: "cs-pal-list", "aria-label": "Results" });
   el.palette = h(
-    "div",
+    "dialog",
     {
       class: "palette-wrap",
-      hidden: true,
+      "aria-label": "Jump to",
       onclick: (e) => {
         if (e.target === el.palette) closePalette();
+      },
+      onclose: () => {
+        if (palReturn?.isConnected) palReturn.focus();
+        palReturn = null;
       },
     },
     h(
       "div",
-      { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Jump to" },
+      { class: "palette" },
       el.palInput,
       el.palList,
       h("div", { class: "palette-foot" }, h("span", {}, h("kbd", {}, "↑"), h("kbd", {}, "↓"), " move"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close")),

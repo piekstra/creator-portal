@@ -172,6 +172,7 @@ pub fn records(cfg: &Config, store: &Store) -> Result<Records, CliError> {
         }),
         None => Calendar::default(),
     };
+    warnings.extend(calendar.warnings.iter().cloned());
     let mut ledger = Vec::new();
     for l in &cfg.ledgers {
         match plan::load_ledger(l) {

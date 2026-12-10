@@ -68,6 +68,10 @@ export const tabOf = (r) => (r.view === "design" || r.view === "post" ? "content
 export function go(r, { replace = false } = {}) {
   const to = typeof r === "string" ? r : href(r);
   if (replace) history.replaceState(null, "", to);
-  else if (location.hash !== to) location.hash = to;
-  if (replace || location.hash === to) window.dispatchEvent(new HashChangeEvent("hashchange"));
+  else if (location.hash !== to) {
+    location.hash = to; // the browser fires hashchange itself
+    return;
+  }
+  // replaceState fires nothing, and the same address fires nothing: render once.
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
 }

@@ -277,7 +277,7 @@ The other parts:
 ## Development
 
 ```sh
-make verify    # fmt-check, clippy -D warnings, tests, an offline smoke run
+make verify    # fmt-check, clippy -D warnings, tests, web tests (Node), an offline smoke run
 ```
 
 The tests run offline. They call stand-in platform tools (shell scripts

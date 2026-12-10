@@ -57,7 +57,8 @@ why it is built this way; read it first.
 ## Tests
 
 `make verify` must pass. It runs `cargo fmt --check`, `clippy -D warnings`,
-the tests and an offline smoke run.
+the Rust tests, the web tests (Node's test runner, so Node must be
+installed) and an offline smoke run.
 
 - Unit tests sit beside the code. `tests/cli_surface.rs` drives the binary.
   `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
