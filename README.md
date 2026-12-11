@@ -379,7 +379,7 @@ any later ledger or calendar entry for the post outranks it.
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
-| `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day, and the posts that went out with no entry (`unplanned`) |
+| `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day, and the posts that went out with no entry (`unplanned`, with no `planned_local`; their `design` is null when no record joins them to one) |
 | `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
 | `people` | The People view's document |
 | `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |

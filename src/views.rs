@@ -3,7 +3,8 @@
 //!
 //! Numbers carry their age: every count says when it was read (`as_of`), and
 //! a platform whose last snapshot failed says so beside its numbers. A
-//! series over time has a `null` at every hour with no stored snapshot, so a
+//! series over time has a `null` at every hour with no stored snapshot, and a
+//! platform's total also at an hour that read only some of its posts, so a
 //! chart breaks the line there instead of drawing across it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -761,7 +762,9 @@ pub fn reception(
                 continue;
             };
             let read: i64 = r.get(7).map_err(sql)?;
-            let all = known[&platform].iter().filter(|k| k.at(&hour)).count();
+            let all = known
+                .get(&platform)
+                .map_or(0, |posts| posts.iter().filter(|k| k.at(&hour)).count());
             if (read as usize) < all {
                 partial.entry(platform).or_default().push(hour);
                 continue;
@@ -894,8 +897,9 @@ pub fn median(mut v: Vec<u64>) -> Option<f64> {
 #[derive(Debug, Clone, Serialize)]
 pub struct SlotView {
     pub platform: String,
-    /// Empty when nothing planned the post.
-    pub planned_local: String,
+    /// Absent when nothing planned the post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_local: Option<String>,
     /// The local day this slot falls on (YYYY-MM-DD), which can be weeks
     /// from its entry's date: its planned day, or for a slot planned only as
     /// "posted before …", the day its post went out.
@@ -922,8 +926,7 @@ pub struct SlotView {
 #[derive(Debug, Clone, Serialize)]
 pub struct EntryView {
     pub date: String,
-    /// The design; absent for a post on no plan that no record joins to one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Null for a post on no plan that no record joins to a design.
     pub design: Option<String>,
     pub title: String,
     /// Posts that went out on this day with no entry in the plan.
@@ -1002,7 +1005,7 @@ fn unplanned(
         });
         entry.slots.push(SlotView {
             platform: p.platform.clone(),
-            planned_local: String::new(),
+            planned_local: None,
             day: Some(day),
             planned_at: None,
             caption: None,
@@ -1082,7 +1085,7 @@ pub fn calendar(
                 };
                 SlotView {
                     platform: s.platform.clone(),
-                    planned_local: s.planned_local.clone(),
+                    planned_local: Some(s.planned_local.clone()),
                     day: slot_day(&s.planned_local, post.as_ref(), &tz),
                     planned_at: s.planned_at.clone(),
                     caption: s.caption.clone(),
@@ -1496,7 +1499,7 @@ mod tests {
         );
         assert_eq!(v.entries[0].design, None);
         let out = &v.entries[1].slots[0];
-        assert_eq!((out.state, out.planned_local.as_str()), ("out", ""));
+        assert_eq!((out.state, &out.planned_local), ("out", &None));
         assert_eq!(out.day.as_deref(), Some("2026-12-11"));
 
         let nov = calendar(&store, &rec, "2026-11-01", "2026-11-30").unwrap();

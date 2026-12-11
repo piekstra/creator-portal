@@ -160,7 +160,7 @@ test("a calendar's slot is on its planned day, or the day its post went out ther
     timezone: "America/New_York",
     entries: [
       { date: "2026-12-01", design: "example-lake", slots: [{ planned_local: "2026-12-20T08:00", day: "2026-12-20" }, { planned_local: "posted before 2026-12-12", day: "2026-12-11", post }, { planned_local: "posted before 2026-12-21" }] },
-      { date: "2026-12-11", unplanned: true, slots: [{ planned_local: "", day: "2026-12-11", post }] },
+      { date: "2026-12-11", design: null, unplanned: true, slots: [{ day: "2026-12-11", post }] },
     ],
   };
   assert.deepEqual(
