@@ -387,8 +387,10 @@ export function hbars(parent, { items, color = "var(--accent)", ariaLabel = "bar
 /** Columns over categories (posting hour). items: [{label, title, value, tip}]; null draws no column. */
 export function columns(parent, { items, color = "var(--accent)", ariaLabel = "columns", height = 200, every = 3, rule = null }) {
   const W = widthOf(parent);
-  const H = height;
-  const m = { t: 12, r: 8, b: 24, l: 40 };
+  const ruled = rule && isNum(rule.value);
+  const key = ruled ? 16 : 0; // a line above the plot for what the threshold is
+  const H = height + key;
+  const m = { t: 12 + key, r: 8, b: 24, l: 40 };
   const iw = W - m.l - m.r;
   const ih = H - m.t - m.b;
   const max = niceMax(Math.max(0, rule?.value ?? 0, ...items.map((i) => i.value ?? 0)));
@@ -400,9 +402,10 @@ export function columns(parent, { items, color = "var(--accent)", ariaLabel = "c
     s("line", { class: k ? "cp-grid" : "cp-axis", x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v) }, root);
     s("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end" }, root).textContent = fmt.format(v);
   }
-  if (rule && isNum(rule.value)) {
+  if (ruled) {
     s("line", { class: "cp-rule", x1: m.l, x2: m.l + iw, y1: y(rule.value), y2: y(rule.value) }, root);
-    s("text", { class: "cp-rule-label", x: m.l + iw, y: y(rule.value) - 5, "text-anchor": "end" }, root).textContent = rule.label;
+    s("line", { class: "cp-rule", x1: m.l, x2: m.l + 18, y1: 9, y2: 9 }, root);
+    s("text", { x: m.l + 24, y: 13 }, root).textContent = rule.label;
   }
   const slot = iw / Math.max(1, items.length);
   const bw = Math.min(20, slot - 2);

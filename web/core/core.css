@@ -241,4 +241,3 @@
   .cp-pl-stage { max-width: 320px; }
 }
 .cp-chart .cp-rule { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 4 3; }
-.cp-chart .cp-rule-label { fill: var(--text-2); font-size: 11px; }

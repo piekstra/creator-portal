@@ -196,8 +196,8 @@ export function playlistsView(root, m) {
           ),
         ),
       );
+      box.append(sec); // on the page first: the chart is drawn to the width it has
       if (pg.flow?.steps?.length) cutsCard(sec, "Cuts on this page", pg.flow.steps, titler(pg), doc.flow?.thresholds);
-      box.append(sec);
     }
 
     for (const list of doc.playlists) {
