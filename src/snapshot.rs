@@ -115,7 +115,12 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     let backup = store.daily_backup()?.map(|p| p.display().to_string());
     // Only unattended: a person at the screen sees the run's results.
     let alert = if opts.scheduled {
-        crate::alert::after_run(cfg, store, &hour, crate::alert::events(&before, &out))
+        crate::alert::after_run(
+            cfg,
+            store,
+            &hour,
+            crate::alert::events(&hour, &before, &out),
+        )
     } else {
         None
     };
@@ -793,10 +798,17 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         assert_eq!(sent(), ["send alerts|a test\n"]);
         assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
 
-        // The next scheduled run reads it: that is news, the stop was not.
+        // The next scheduled run reads it. That is news, and the stop
+        // the first run could not send goes with it.
         down(false);
-        assert!(sched(&mut store).alert.unwrap().sent);
-        assert!(sent()[1].ends_with("\nyoutube: reads again\n"));
+        let a = sched(&mut store).alert.unwrap();
+        assert_eq!((a.events.len(), a.earlier, a.sent), (1, 1, true));
+        let m = &sent()[1];
+        assert!(
+            m.contains("\nyoutube: reads again\nNot sent at the time:\n"),
+            "{m}"
+        );
+        assert!(m.contains("Z youtube: Failed ("), "{m}");
         assert!(sched(&mut store).alert.is_none(), "up and was up: no news");
 
         // Down: one alert for the stop, none while it stays down.
@@ -821,7 +833,8 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         assert!(sched(&mut store).alert.is_none());
         assert_eq!(sent().len(), 4);
 
-        // A tool that fails does not fail the run, and is not asked again.
+        // A tool that fails does not fail the run. Its news goes with the
+        // next run's one call, until a call carries it.
         flag("fail", true);
         down(true);
         let r = sched(&mut store);
@@ -829,14 +842,23 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         let a = r.alert.unwrap();
         assert!(!a.sent);
         assert_eq!(a.error.as_deref(), Some("notify exited 4: not signed in"));
-        assert!(sched(&mut store).alert.is_none(), "no retry");
+        let a = sched(&mut store).alert.unwrap();
+        assert_eq!((a.events.len(), a.earlier, a.sent), (0, 1, false));
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["unsent"], 1);
         flag("fail", false);
+        let a = sched(&mut store).alert.unwrap();
+        assert_eq!((a.events.len(), a.earlier, a.sent), (0, 1, true));
+        let m = &sent()[4];
+        assert!(m.contains(":\nNot sent at the time:\n"), "{m}");
+        assert!(m.contains("Z youtube: Failed ("), "{m}");
+        assert!(sched(&mut store).alert.is_none(), "sent once");
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["unsent"], 0);
         down(false);
         assert!(sched(&mut store).alert.unwrap().sent);
-        assert_eq!(sent().len(), 5);
+        assert_eq!(sent().len(), 6);
 
         // One that hangs is not called unattended again until it runs at
-        // the screen.
+        // the screen; what it could not send waits for then.
         flag("slow", true);
         down(true);
         let a = sched(&mut store).alert.unwrap();
@@ -846,6 +868,25 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         down(false);
         let a = sched(&mut store).alert.unwrap();
         assert!(a.error.unwrap().contains("has not run here at the screen"));
-        assert_eq!(sent().len(), 5);
+        assert_eq!(sent().len(), 6);
+        crate::alert::send_now(&cfg, &store, "back").unwrap();
+        let a = sched(&mut store).alert.unwrap();
+        assert_eq!((a.events.len(), a.earlier, a.sent), (0, 2, true));
+        assert_eq!(sent().len(), 8);
+
+        // The arguments are part of what was allowed: another profile may
+        // read another keychain item.
+        let mut other = cfg.clone();
+        other
+            .set(
+                "alert_command",
+                &format!("{}, send, elsewhere", tool.display()),
+            )
+            .unwrap();
+        assert_eq!(
+            crate::alert::status(&other, &store).unwrap()["ready"],
+            false
+        );
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
     }
 }

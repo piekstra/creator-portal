@@ -156,13 +156,17 @@ argument. For Slack through `slck`, that is
 - A run at the screen sends nothing, since you see its results, and the
   next scheduled run is compared with the scheduled run before it.
 - The alert tool is called like a platform's tool. A scheduled run calls
-  only a binary that has run here at the screen: run `creator-portal alert`
-  once, which sends a test, after setting it up and after the tool is
-  rebuilt. One that runs out of time (30 seconds) is not called unattended
-  again until it has run at the screen once more.
-- An alert that fails is in the run's output (`alert` in `--json`, a
-  warning otherwise) and does not fail the run. It is not sent again.
-  `creator-portal status` says whether alerts can be sent.
+  only the command, binary and arguments alike, that has run here at the
+  screen. Run `creator-portal alert`, which sends a test, after setting
+  `alert_command`, after changing it, and after the tool is rebuilt. One
+  that runs out of time (30 seconds) is not called unattended again until
+  it has run at the screen once more.
+- An alert that fails does not fail the run, and is in its output (`alert`
+  in `--json`, a warning otherwise). Its news is kept, the latest 20
+  items, and goes with the next scheduled run's message under "Not sent at
+  the time", each with its hour. A run calls the tool at most once:
+  nothing is retried within a run. `creator-portal status` says whether
+  alerts can be sent and how much news waits.
 
 ## Playlists
 

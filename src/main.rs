@@ -418,9 +418,20 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     eprintln!("warning: counts log not imported: {e}");
                 }
                 if let Some(a) = &r.alert {
-                    match &a.error {
-                        None => println!("alert sent: {} platform(s)", a.events.len()),
-                        Some(e) => eprintln!("warning: alert not sent: {e}"),
+                    let earlier = match a.earlier {
+                        0 => String::new(),
+                        n => format!(", with {n} item(s) of earlier news"),
+                    };
+                    if a.sent {
+                        println!("alert sent: {} platform(s){earlier}", a.events.len());
+                    }
+                    if let Some(e) = &a.error {
+                        let kept = if a.sent {
+                            ""
+                        } else {
+                            "; its news goes with the next scheduled run's alert"
+                        };
+                        eprintln!("warning: alert: {e}{kept}");
                     }
                 }
                 if let Some(b) = &r.backup {
@@ -452,6 +463,15 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     match a["detail"].as_str() {
                         None => println!("alerts: through {}", a["program"].as_str().unwrap_or("")),
                         Some(why) => println!("alerts: not sent: {why}"),
+                    }
+                    match a["unsent"].as_u64() {
+                        Some(n) if n > 0 => {
+                            println!("alerts: {n} item(s) of news wait for the next scheduled run")
+                        }
+                        _ => {}
+                    }
+                    if let Some(e) = a["unsent_error"].as_str() {
+                        println!("alerts: {e}");
                     }
                 }
                 let rows: Vec<Value> = st
