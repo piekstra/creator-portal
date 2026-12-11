@@ -134,6 +134,44 @@ test("the history note says where stored hours begin, or that there are none", (
   assert.match(m.historyNote({ since: "2026-12-03T17:00:00Z", history_starts: "2026-12-09T23:00:00Z", platform_totals: {}, followers: [line([16])] }), /^History starts .*nothing is stored before it\.$/);
 });
 
+test("a headline total is each post's newest reading, with the oldest of their times", () => {
+  const posts = [
+    { counts: { views: 10 }, as_of: "2026-12-10T10:00:00Z" },
+    { counts: { views: 5 }, as_of: "2026-12-10T09:00:00Z" },
+    { counts: { views: null }, as_of: "2026-12-09T09:00:00Z" },
+  ];
+  assert.deepEqual(m.newestTotal(posts, "views"), { total: 15, at: "2026-12-10T09:00:00Z" });
+  assert.deepEqual(m.newestTotal(posts, "likes"), { total: null, at: null });
+});
+
+test("an hour that read only some posts is said to be that, not a missing snapshot", () => {
+  const hours = ["2026-12-10T09:00:00Z", "2026-12-10T10:00:00Z", "2026-12-10T11:00:00Z"];
+  const rec = { partial: { divoom: [hours[1]] } };
+  const line = { values: [1000, null, null], partial: m.partialHours(rec, "divoom") };
+  assert.deepEqual(hours.map((_, i) => c.said(line, hours, i)), [f.fmt.format(1000), "some posts not read", "no snapshot"]);
+  assert.equal(c.said({ values: [null] }, hours, 0), "no snapshot");
+  assert.match(m.partialNote(rec), /Divoom, 1 hour\./);
+  assert.equal(m.partialNote({}), null);
+});
+
+test("a calendar's slot is on its planned day, or the day its post went out there", () => {
+  const post = { platform: "divoom", id: "900001", published_at: "2026-12-12T02:30:00Z" };
+  const doc = {
+    timezone: "America/New_York",
+    entries: [
+      { date: "2026-12-01", design: "example-lake", slots: [{ planned_local: "2026-12-20T08:00", day: "2026-12-20" }, { planned_local: "posted before 2026-12-12", day: "2026-12-11", post }, { planned_local: "posted before 2026-12-21" }] },
+      { date: "2026-12-11", unplanned: true, slots: [{ planned_local: "", day: "2026-12-11", post }] },
+    ],
+  };
+  assert.deepEqual(
+    m.calendarSlots(doc).map((x) => [x.day, x.time]),
+    [["2026-12-20", "08:00"], ["2026-12-11", "21:30"], [null, null], ["2026-12-11", "21:30"]],
+  );
+  assert.deepEqual(m.calendarSlots(null), []);
+  assert.deepEqual(doc.entries.map(m.entryRoute), [{ view: "design", slug: "example-lake" }, { view: "post", platform: "divoom", id: "900001" }]);
+  assert.deepEqual(doc.entries.map(m.entryKey), ["example-lake", "divoom:900001"]);
+});
+
 test("a page plays forwards, or forwards and back without repeating its ends", async () => {
   const p = await core("player.js");
   assert.deepEqual(p.sequence(4, false), [0, 1, 2, 3]);

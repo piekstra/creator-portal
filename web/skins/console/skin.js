@@ -8,7 +8,7 @@ import { h, icon, ICONS } from "../../core/dom.js";
 import { api, forget, PHONE } from "../../core/api.js";
 import { href, go, under, VIEWS as SHOWN } from "../../core/router.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, isNum, DASH, ago, when, hourLabel, isStale, cap, plural, now, isoDate, stateLabel } from "../../core/format.js";
-import { sum, sums, oldest, latest, historyNote } from "../../core/model.js";
+import { sum, sums, oldest, newestTotal, latest, historyNote, partialHours, partialNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
 import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog, waitingCounts, READ_ONLY } from "../../core/ui.js";
@@ -223,7 +223,7 @@ function tiles(root) {
         const line = sumLine(r.platform_totals[mt]);
         if (line) {
           sparks[mt].append(sparkline(line, { color: "var(--accent)", width: 200, height: 34, cls: "spark", wash: true }));
-          sparks[mt].title = `Total ${mt} at each stored hour over ${st.range} days; breaks where any platform has no snapshot`;
+          sparks[mt].title = `Total ${mt} at each stored hour over ${st.range} days; breaks where any platform has no snapshot, or one that missed posts`;
         }
       }
       const f = latestTotal(r.followers, r.hours);
@@ -865,11 +865,10 @@ function confirmPerhaps(sl, e) {
   });
 }
 
-function slotPill(sl, e) {
+function slotPill({ sl, e, day, time: t }) {
   const [label, tone] = SLOT[sl.state] || [sl.state, "neutral"];
-  const [d, t] = (sl.planned_local || "").split("T");
-  const time = t ? new Date(`${d}T${t}`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
-  const other = d && d !== e.date ? `${dayLabel(parseDay(d))}, ` : "";
+  const time = t ? new Date(`${day}T${t}`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+  const other = day && day !== e.date ? `${dayLabel(parseDay(day))}${time ? ", " : ""}` : "";
   const off = sl.off_by_minutes;
   const views = sl.post?.counts?.views;
   const tip = [sl.caption, sl.post && `${sl.post.title || sl.post.id}: views ${isNum(views) ? fmt.format(views) : DASH}, read ${ago(sl.post.as_of)}`].filter(Boolean).join("\n");
@@ -881,6 +880,7 @@ function slotPill(sl, e) {
     pname(sl.platform),
     h("span", { class: "time" }, other + time),
     h("span", { class: "st" }, dot, label),
+    e.unplanned ? h("span", { class: "off" }, "not on the plan") : null,
     isNum(off) && Math.abs(off) >= 5 ? h("span", { class: "off" }, `${fmt.format(Math.abs(off))} min ${off > 0 ? "late" : "early"}`) : null,
     sl.post && isNum(views) ? h("span", { class: "views" }, `${fmt.format(views)} views`) : null,
   );
@@ -989,8 +989,9 @@ function calendarView(root) {
       // Count slots by the day each goes out, over the days on show, as the strip places them.
       const spanEnd = isoDate(st.calSpan === "all" ? last : end5);
       const from = isoDate(start);
-      const slots = entries.flatMap((e) => e.slots.filter((sl) => onPlat(sl) && (sl.planned_local || e.date).slice(0, 10) >= from && (sl.planned_local || e.date).slice(0, 10) < spanEnd));
-      chips.title = `Posts planned from ${dayLabel(start)} to ${dayLabel(addDays(parseDay(spanEnd), -1))}, by the day each goes out`;
+      const placed = calendarSlots(cal).filter((x) => onPlat(x.sl));
+      const slots = placed.filter((x) => x.day >= from && x.day < spanEnd).map((x) => x.sl);
+      chips.title = `Posts from ${dayLabel(start)} to ${dayLabel(addDays(parseDay(spanEnd), -1))}, by the day each is planned for, or went out when nothing planned it`;
       chips.replaceChildren(
         ...Object.entries(SLOT).map(([k, [label, tone]]) =>
           h("span", { class: "chip" }, h("span", { class: `dot ${tone}`, "aria-hidden": "true" }), label, h("span", { class: "w" }, fmt.format(slots.filter((x) => x.state === k).length))),
@@ -998,24 +999,21 @@ function calendarView(root) {
       );
       holder.replaceChildren();
 
-      // Five weeks from the anchor's Monday. Each day shows the posts planned
-      // to go out that day (the slot's own date), one mark per post in its
-      // platform's colour, and the art of the designs going out.
+      // Five weeks from the anchor's Monday. Each day shows its posts, one
+      // mark per post in its platform's colour, and the designs' art.
       const byDay = new Map();
-      for (const e of entries)
-        for (const sl of e.slots) {
-          if (!onPlat(sl)) continue;
-          const d = (sl.planned_local || e.date).slice(0, 10);
-          if (!byDay.has(d)) byDay.set(d, []);
-          byDay.get(d).push({ e, sl });
-        }
+      for (const x of placed) {
+        if (!x.day) continue;
+        if (!byDay.has(x.day)) byDay.set(x.day, []);
+        byDay.get(x.day).push(x);
+      }
       const strip = h("div", { class: "strip", role: "group", "aria-label": "Five weeks" });
       for (const dn of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) strip.append(h("div", { class: "dow", "aria-hidden": "true" }, dn));
       for (let i = 0; i < 35; i++) {
         const d = addDays(start, i);
         const iso = isoDate(d);
         const xs = byDay.get(iso) || [];
-        const ds = [...new Map(xs.map((x) => [x.e.design, x.e])).values()];
+        const ds = [...new Map(xs.map((x) => [entryKey(x.e), x.e])).values()];
         const target = entries.find((e) => e.date === iso) || ds[0];
         const cell = h(
           "button",
@@ -1034,7 +1032,7 @@ function calendarView(root) {
             },
           },
           h("div", { class: "dn" }, h("span", {}, d.getDate() === 1 || i === 0 ? dayLabel(d) : String(d.getDate())), xs.length ? h("span", {}, plural(xs.length, "post")) : null),
-          h("div", { class: "arts" }, ds.slice(0, 3).map((e) => (M.artOf(e.design).length ? artImg(M, e.design, { cls: "mini", label: "" }) : null))),
+          h("div", { class: "arts" }, ds.filter((e) => M.artOf(e.design).length).slice(0, 3).map((e) => artImg(M, e.design, { cls: "mini", label: "" }))),
           xs.length
             ? h(
                 "div",
@@ -1060,31 +1058,32 @@ function calendarView(root) {
       }
       if (!weeks.size) holder.append(notice("No calendar entries in this range."));
       for (const [wk, es] of weeks) {
-        const n = es.reduce((a, e) => a + e.slots.filter(onPlat).length, 0);
+        const n = es.filter((e) => !e.unplanned).reduce((a, e) => a + e.slots.filter(onPlat).length, 0);
+        const designs = new Set(es.map((e) => e.design).filter(Boolean)).size;
         const out = es.reduce((a, e) => a + e.slots.filter((x) => onPlat(x) && x.state === "out").length, 0);
         holder.append(
           h(
             "section",
             { class: "week" },
-            h("div", { class: "week-head" }, h("h3", {}, `Week of ${dayLabel(parseDay(wk), { month: "long", day: "numeric" })}`), h("span", { class: "muted" }, `${plural(es.length, "design")} · ${plural(n, "post")} planned${out ? ` · ${fmt.format(out)} went out` : ""}`)),
+            h("div", { class: "week-head" }, h("h3", {}, `Week of ${dayLabel(parseDay(wk), { month: "long", day: "numeric" })}`), h("span", { class: "muted" }, [plural(designs, "design"), n || !out ? `${plural(n, "post")} planned` : null, out ? `${fmt.format(out)} went out` : null].filter(Boolean).join(" · "))),
             h(
               "div",
               { class: "list" },
               es.map((e) => {
                 const d = parseDay(e.date);
-                const mine = e.slots.filter(onPlat);
+                const mine = placed.filter((x) => x.e === e);
                 return h(
                   "div",
                   { class: "entry", id: `e-${e.date}` },
                   h("div", { class: "date" }, h("div", { class: "w" }, dayLabel(d, { weekday: "short" })), h("div", { class: "d" }, dayLabel(d))),
-                  h("a", { href: href({ view: "design", slug: e.design }), class: "entry-art", "aria-label": `Open ${e.title}` }, designThumb(e.design, "thumb lg")),
+                  h("a", { href: href(entryRoute(e)), class: "entry-art", "aria-label": `Open ${e.title}` }, designThumb(e.design, "thumb lg")),
                   h(
                     "div",
                     { class: "entry-name" },
-                    h("div", { class: "name" }, h("a", { href: href({ view: "design", slug: e.design }) }, e.title), e.status === "library" ? h("span", { class: "tagline" }, "library") : null),
+                    h("div", { class: "name" }, h("a", { href: href(entryRoute(e)) }, e.title), e.status === "library" ? h("span", { class: "tagline" }, "library") : null),
                     h("div", { class: "series" }, e.series_title || ""),
                   ),
-                  h("div", { class: "slots" }, mine.length ? mine.map((x) => slotPill(x, e)) : h("span", { class: "muted" }, "No post planned.")),
+                  h("div", { class: "slots" }, mine.length ? mine.map(slotPill) : h("span", { class: "muted" }, "No post planned.")),
                 );
               }),
             ),
@@ -1154,7 +1153,7 @@ function drawReception(root, r, mt) {
   const gaps = countGaps(r);
 
   const kp = h("div", { class: "tiles" });
-  const tot = latestTotal(ls, r.hours);
+  const tot = newestTotal(M.posts, mt);
   const fl = latestTotal(fol, r.hours);
   const reporting = M.posts.filter((p) => isNum(p.counts?.[mt]));
   kp.append(
@@ -1163,7 +1162,7 @@ function drawReception(root, r, mt) {
       { class: "tile" },
       h("div", { class: "label" }, `Total ${mt}`),
       isNum(tot.total) ? h("div", { class: "value" }, fmt.format(tot.total)) : h("div", { class: "value unreported" }, "Not reported"),
-      h("div", { class: "meta" }, isNum(tot.total) ? [readAt(tot.at), ` · ${ls.map((l) => pname(l.key)).join(", ")}`] : `No platform reports ${mt}.`),
+      h("div", { class: "meta" }, isNum(tot.total) ? ["each post's newest, the oldest ", readAt(tot.at), ` · ${PLATFORMS.filter((p) => reporting.some((x) => x.platform === p)).map(pname).join(", ")}`] : `No platform reports ${mt}.`),
     ),
     h(
       "div",
@@ -1181,9 +1180,9 @@ function drawReception(root, r, mt) {
   const stack = h("div", { class: "stack" });
   root.append(stack);
   const heldNote = without.length ? ` No counts in this range from ${without.map((x) => pname(x.platform)).join(", ")}.` : "";
-  const t = chartCard(stack, { title: `Total ${mt} per platform, hourly`, note: `The sum over each platform's stored posts at each hour. Shaded hours have no snapshot; nothing is drawn across them.${heldNote}` });
+  const t = chartCard(stack, { title: `Total ${mt} per platform, hourly`, note: `The sum over each platform's stored posts at each hour. Shaded hours have no snapshot; nothing is drawn across them.${partialNote(r) ? ` ${partialNote(r)}` : ""}${heldNote}` });
   if (ls.length) {
-    const series = ls.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values }));
+    const series = ls.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values, partial: partialHours(r, l.key) }));
     lines(t.body, { hours: r.hours, series, height: 240, compactAxis: narrow(t.body), ariaLabel: `Total ${mt} per platform, hourly` });
     t.table.append(linesTable(r.hours, series));
   } else {

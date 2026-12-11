@@ -1,7 +1,7 @@
 // One reading of the portal's documents, shaped for the views. Every skin
 // reads the same model, so a number means the same thing in each.
 
-import { METRICS, PLATFORMS, isNum, isoDate, now } from "./format.js";
+import { METRICS, PLATFORMS, isNum, isoDate, now, plural, pname } from "./format.js";
 
 export const postKey = (p) => `${p.platform}:${p.id ?? p.post_id}`;
 
@@ -23,6 +23,15 @@ export function oldest(posts) {
   let o = null;
   for (const p of posts) if (p.as_of && (!o || p.as_of < o)) o = p.as_of;
   return o;
+}
+
+/**
+ * A headline total of one count: each post's newest reading, and the oldest
+ * time among them. Never a line's last hour, which may have read few posts.
+ */
+export function newestTotal(posts, metric) {
+  const counted = posts.filter((p) => isNum(p.counts?.[metric]));
+  return { total: sum(counted, metric), at: oldest(counted) };
 }
 
 /** The newest stored value of a line and its index, or null. */
@@ -49,6 +58,16 @@ export function historyNote(rec) {
   return rec.history_starts ? `History starts ${at(rec.history_starts)}; nothing is stored before it.` : `From ${at(rec.since)}.`;
 }
 
+/** A platform's hours that read only some of its posts, which its totals leave out. */
+export const partialHours = (rec, platform) => new Set(rec?.partial?.[platform] || []);
+
+/** Which totals leave hours out, in words, or null. */
+export function partialNote(rec) {
+  const left = PLATFORMS.map((p) => [p, partialHours(rec, p).size]).filter(([, n]) => n);
+  if (!left.length) return null;
+  return `Hours that read only some of the posts are left out too: ${left.map(([p, n]) => `${pname(p)}, ${plural(n, "hour")}`).join("; ")}.`;
+}
+
 /** The hours in a line that hold no stored value. */
 export const missingHours = (values) => (values || []).filter((v) => !isNum(v)).length;
 
@@ -58,6 +77,29 @@ export const followersFor = (rec, platform) => (rec?.followers || []).find((l) =
 
 /** Today's date (yyyy-mm-dd) in a time zone. */
 export const localDate = (iso, timeZone) => new Date(iso).toLocaleDateString("en-CA", { timeZone });
+
+/**
+ * A calendar's slots, each with its entry and the local day and time it is
+ * on: when it is planned, or when its post went out if nothing planned a
+ * time. Both are null for one planned only as "posted before …" with no post
+ * known: it has no place on a calendar.
+ */
+export function calendarSlots(doc) {
+  return (doc?.entries || []).flatMap((e) =>
+    (e.slots || []).map((sl) => {
+      const planned = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(sl.planned_local || "");
+      if (planned) return { e, sl, day: planned[1], time: planned[2] };
+      const at = sl.post?.published_at;
+      const time = at && new Date(at).toLocaleTimeString("en-GB", { timeZone: doc.timezone, hour: "2-digit", minute: "2-digit" });
+      return { e, sl, day: (at && sl.day) || null, time: time || null };
+    }),
+  );
+}
+
+/** Where a calendar entry opens: its design, or the post when no design is known. */
+export const entryRoute = (e) => (e.design ? { view: "design", slug: e.design } : { view: "post", platform: e.slots[0].post.platform, id: e.slots[0].post.id });
+/** What tells one entry's work from another's: its design, or the one post. */
+export const entryKey = (e) => e.design || postKey(e.slots[0].post);
 
 export function model({ status, content, art }) {
   const designs = content.designs || [];

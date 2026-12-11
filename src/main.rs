@@ -628,10 +628,11 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                             (None, Some(p)) => format!("perhaps {} (link it)", p.id),
                             _ => String::new(),
                         };
-                        println!(
-                            "  {:<10} {:<16} {:<8} {what}",
-                            s.platform, s.planned_local, s.state
-                        );
+                        let planned = match e.unplanned {
+                            true => "not planned",
+                            false => &s.planned_local,
+                        };
+                        println!("  {:<10} {planned:<16} {:<8} {what}", s.platform, s.state);
                     }
                 }
             });

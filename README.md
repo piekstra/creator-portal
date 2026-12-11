@@ -18,7 +18,7 @@ Google.
 | View | What it is | Where it comes from |
 |---|---|---|
 | Content | Each design, every post of it on every platform, and each post's newest views, likes, comments, shares and saves with the age of the reading | the snapshot store, joined to designs by your publish ledgers, your calendar and links you make by hand |
-| Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion | your plan's `calendar.yaml` and the store |
+| Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion; and each post nothing planned, on the day it went out | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
@@ -42,6 +42,11 @@ platform only when you open it and say so.
 A count a platform does not report shows as "—" and is stored as null,
 never 0. Every number carries the time it was read. A chart breaks its
 line at an hour with no snapshot and shades it; nothing is interpolated.
+A platform's total at an hour is the sum over its posts, so an hour that
+read only some of them (a watcher's log that follows new posts alone, a
+list cut at `post_limit`) is a gap too, and the chart says how many hours it
+left out. A headline total adds up each post's newest reading and shows the
+oldest of their times.
 A platform whose tool is missing, prints the wrong profile, timed out or
 needs its sign-in renewed says so in its own words, and the others keep
 working.
@@ -332,7 +337,7 @@ Settings live in `~/.config/creator-portal/config.json`
 
 | Key | What it is |
 |---|---|
-| `plan_dir` | A folder with `calendar.yaml`: dated entries, each a design with its series and a planned time per platform (`pixoo-studio-calendar/v1`) |
+| `plan_dir` | A folder with `calendar.yaml`: dated entries, each a design with its series and a planned time per platform (`pixoo-studio-calendar/v1`). Name the copy your posting job reads: in another checkout the plan can be days behind |
 | `ledgers` | Publish ledgers (`ledger add`): JSON whose top-level keys are design slugs, with post ids under a key you name, at any depth |
 | `watcher_log`, `watcher_state` | A community watcher's events log (`YYYY-MM-DD HH:MM KIND detail` lines) and its state file, shown beside the inbox |
 | `watcher_stats`, `watcher_platform` | That watcher's counts log (JSON lines, `{"v": 1, "at", "followers", "posts": [...]}`), imported by each snapshot and used in place of the portal's own read while it is current; the platform it watches (default `divoom`) |
@@ -374,7 +379,7 @@ any later ledger or calendar entry for the post outranks it.
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
-| `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day |
+| `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day, and the posts that went out with no entry (`unplanned`) |
 | `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
 | `people` | The People view's document |
 | `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |

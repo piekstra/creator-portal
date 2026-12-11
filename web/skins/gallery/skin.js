@@ -7,7 +7,7 @@ import { h, append, icon as drawIcon, ICONS } from "../../core/dom.js";
 import { api, forget, PHONE } from "../../core/api.js";
 import { href, go, tabOf, VIEWS } from "../../core/router.js";
 import { PLATFORMS, METRICS, pname, pcolor, stateLabel, fmt, count, isNum, ago, when, hourLabel, cap, plural, isoDate, DASH, now } from "../../core/format.js";
-import { sum, oldest, latest, earliest, lineFor, followersFor, historyNote } from "../../core/model.js";
+import { sum, oldest, newestTotal, latest, earliest, lineFor, followersFor, historyNote, partialHours, partialNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, legend } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY } from "../../core/ui.js";
@@ -201,17 +201,13 @@ export function mount(root, ctx) {
         .reception(30)
         .then((r) => {
           if (my !== m) return;
-          const pick = (line) => (line ? latest(line.values) : null);
-          const v = pick(lineFor(r, "views", p.platform));
-          const nums = [
-            [v, "views"],
-            [pick(lineFor(r, "likes", p.platform)), "likes"],
-            [pick(lineFor(r, "comments", p.platform)), "comments"],
-            [pick(followersFor(r, p.platform)), "followers"],
-          ];
+          const mine = m.posts.filter((x) => x.platform === p.platform);
+          const fol = latest(followersFor(r, p.platform)?.values);
+          const stat = (n, label, title) => h("span", { class: "g-strip-stat", title }, h("strong", {}, count(n)), ` ${label}`);
           append(row, [
-            nums.map(([x, label]) => h("span", { class: "g-strip-stat" }, h("strong", {}, x ? fmt.format(x.value) : DASH), ` ${label}`)),
-            v ? h("span", { class: "g-strip-asof", title: `The ${hourLabel(r.hours[v.index])} snapshot` }, `as of ${hourLabel(r.hours[v.index], false)} · ${ago(p.last_ok)}`) : null,
+            ["views", "likes", "comments"].map((mt) => stat(newestTotal(mine, mt).total, mt)),
+            stat(fol?.value, "followers", fol ? `The ${hourLabel(r.hours[fol.index])} snapshot` : undefined),
+            h("span", { class: "g-strip-asof", title: "Each post's newest reading; the oldest of them is from this time" }, readAt(oldest(mine))),
           ]);
         })
         .catch(() => {});
@@ -830,13 +826,12 @@ export function mount(root, ctx) {
         }
         if (my !== token) return;
         const byDay = new Map();
-        for (const e of doc.entries || [])
-          for (const sl of e.slots || []) {
-            const k = sl.planned_local.slice(0, 10);
-            if (!byDay.has(k)) byDay.set(k, []);
-            byDay.get(k).push({ e, sl });
-          }
-        for (const list of byDay.values()) list.sort((a, b) => a.sl.planned_local.localeCompare(b.sl.planned_local));
+        for (const x of calendarSlots(doc)) {
+          if (!x.day) continue;
+          if (!byDay.has(x.day)) byDay.set(x.day, []);
+          byDay.get(x.day).push(x);
+        }
+        for (const list of byDay.values()) list.sort((a, b) => (a.time || "").localeCompare(b.time || ""));
         loaded = { byDay, tz: doc.timezone };
         firstPlanned(m).then((fp) => {
           if (my !== token) return;
@@ -872,13 +867,15 @@ export function mount(root, ctx) {
             type: "button",
             role: "gridcell",
             class: ["g-day", k.slice(0, 7) === month.slice(0, 7) ? "" : "g-day-out", k === today ? "g-today" : "", k === cal.day ? "g-sel" : "", items.length ? "g-has" : ""],
-            "aria-label": `${d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}: ${items.length ? plural(items.length, "post") + " planned" : "nothing planned"}`,
+            "aria-label": `${d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}: ${items.length ? plural(items.length, "post") : "nothing planned"}`,
             "aria-pressed": String(k === cal.day),
             onclick: () => go({ view: "calendar", date: k }),
           });
           cell.append(h("span", { class: "g-day-n" }, String(d.getDate())));
           if (items.length) {
-            const designs = [...new Set(items.map((x) => x.e.design))];
+            // Drawn ones first: two blank squares would stand for the day.
+            const drawn = (slug) => Number(m.artOf(slug).length > 0);
+            const designs = [...new Map(items.map((x) => [entryKey(x.e), x.e.design])).values()].sort((a, b) => drawn(b) - drawn(a));
             const tally = {};
             for (const x of items) tally[x.sl.state] = (tally[x.sl.state] || 0) + 1;
             cell.append(
@@ -914,15 +911,16 @@ export function mount(root, ctx) {
       const d = new Date(`${k}T12:00:00`);
       side.replaceChildren(h("p", { class: "g-eyebrow" }, d.toLocaleDateString(undefined, { weekday: "long" })), h("h2", { class: "g-day-title" }, d.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })));
       if (!items.length) {
-        side.append(h("p", { class: "g-muted" }, "Nothing is planned for this day."));
+        side.append(h("p", { class: "g-muted" }, "No post on this day, planned or out."));
         const nextDay = [...loaded.byDay.keys()].sort().find((x) => x > k);
         if (nextDay) side.append(h("button", { type: "button", class: "g-btn", onclick: () => go({ view: "calendar", date: nextDay }) }, `Next: ${shortDate(nextDay)}`, icon("right", 15)));
         return;
       }
       const groups = new Map();
       for (const x of items) {
-        if (!groups.has(x.e.design)) groups.set(x.e.design, { e: x.e, slots: [] });
-        groups.get(x.e.design).slots.push(x.sl);
+        const key = entryKey(x.e);
+        if (!groups.has(key)) groups.set(key, { e: x.e, slots: [] });
+        groups.get(key).slots.push(x);
       }
       for (const { e, slots } of groups.values()) {
         side.append(
@@ -931,26 +929,27 @@ export function mount(root, ctx) {
             { class: "g-day-entry" },
             h(
               "a",
-              { class: "g-day-entry-head", href: href({ view: "design", slug: e.design }) },
+              { class: "g-day-entry-head", href: href(entryRoute(e)) },
               h("span", { class: "g-day-entry-art" }, artImg(m, e.design, { alt: "", label: "" })),
-              h("span", {}, h("strong", {}, e.title), h("span", { class: "g-muted g-small g-block" }, e.series_title || "No series")),
+              h("span", {}, h("strong", {}, e.title), h("span", { class: "g-muted g-small g-block" }, e.series_title || (e.design ? "No series" : "Not linked to a design"))),
             ),
             h(
               "ul",
               { class: "g-slots" },
-              slots.map((sl) => {
+              slots.map(({ e: from, sl, day, time }) => {
                 const [label, tone, ic] = SLOT[sl.state] || [sl.state, "neutral", "clock"];
                 const off = sl.off_by_minutes;
                 return h(
                   "li",
                   { class: "g-slot" },
-                  h("span", { class: "g-slot-time" }, localTime(sl.planned_local)),
+                  h("span", { class: "g-slot-time" }, time ? localTime(`${day}T${time}`) : ""),
                   h("span", { class: "g-slot-plat" }, dot(sl.platform, sl.state !== "out"), pname(sl.platform)),
                   h("span", { class: `g-state g-tone-${tone}` }, icon(ic, 13), label),
                   sl.post
                     ? h(
                         "span",
                         { class: "g-slot-post" },
+                        from.unplanned ? "Not on the plan · " : "",
                         isNum(off) && Math.abs(off) >= 5 ? `${Math.abs(off)} min ${off > 0 ? "late" : "early"} · ` : "",
                         icon("eye", 13),
                         num(sl.post.counts?.views),
@@ -1049,33 +1048,41 @@ export function mount(root, ctx) {
   function drawReception(root, r, metric, fp) {
     const withData = PLATFORMS.filter((p) => (lineFor(r, metric, p)?.values || []).some(isNum));
     const statusOf = (p) => (r.status || []).find((x) => x.platform === p) || m.stateOf(p);
-    const lead = withData[0] || m.active[0] || "divoom";
+    const postsOn = (p) => m.posts.filter((x) => x.platform === p);
+    const lead = m.active.find((p) => isNum(newestTotal(postsOn(p), metric).total)) || m.active[0] || "divoom";
 
-    // The headline: one number, with the hour it is from.
+    // The headline: each post's newest reading. The change is between the
+    // first and last hours that read every post.
+    const leadPosts = postsOn(lead);
+    const newest = newestTotal(leadPosts, metric);
     const heroLine = lineFor(r, metric, lead);
     const lv = heroLine ? latest(heroLine.values) : null;
     const fv = heroLine ? earliest(heroLine.values) : null;
     const hero = h("section", { class: "g-hero" });
-    if (lv) {
-      const delta = lv.value - fv.value;
+    if (isNum(newest.total)) {
+      const delta = lv ? lv.value - fv.value : 0;
       append(hero, [
         h("p", { class: "g-eyebrow" }, `Total ${metric}, ${pname(lead)}`),
-        h("p", { class: "g-hero-n" }, fmt.format(lv.value)),
-        h("p", { class: "g-hero-sub" }, `The sum over every stored post at ${hourLabel(r.hours[lv.index])}.`),
-        fv.index !== lv.index ? h("p", { class: "g-hero-delta" }, icon(delta > 0 ? "up" : delta < 0 ? "down" : "minus", 14), `${delta > 0 ? "+" : ""}${fmt.format(delta)} since ${hourLabel(r.hours[fv.index])}`) : null,
+        h("p", { class: "g-hero-n" }, fmt.format(newest.total)),
+        h("p", { class: "g-hero-sub" }, leadPosts.length > 1 ? "Each post's newest reading, the oldest " : "", readAt(newest.at), "."),
+        lv && fv.index !== lv.index ? h("p", { class: "g-hero-delta" }, icon(delta > 0 ? "up" : delta < 0 ? "down" : "minus", 14), `${delta > 0 ? "+" : ""}${fmt.format(delta)} from ${hourLabel(r.hours[fv.index])} to ${hourLabel(r.hours[lv.index])}`) : null,
       ]);
     } else {
       hero.append(h("p", { class: "g-eyebrow" }, `Total ${metric}`), h("p", { class: "g-hero-n g-none" }, DASH), h("p", { class: "g-hero-sub" }, `No platform that has been read reports ${metric}.`));
     }
     const tiles = h("div", { class: "g-stat-tiles" });
-    const tileFor = (label, line) => {
-      const lvv = line ? latest(line.values) : null;
-      const t = h("div", { class: "g-stat-tile" }, h("p", { class: "g-stat-label" }, `${label}, ${pname(lead)}`), h("p", { class: "g-stat-n" }, lvv ? fmt.format(lvv.value) : DASH), h("p", { class: "g-stat-sub" }, lvv ? `at ${hourLabel(r.hours[lvv.index])}` : "not reported"));
-      if (lvv) t.append(sparkline(line.values, { color: pcolor(lead), width: 200, height: 40, cls: "cp-spark g-stat-spark", wash: true }));
+    const tileFor = (label, line, value, at) => {
+      const t = h("div", { class: "g-stat-tile" }, h("p", { class: "g-stat-label" }, `${label}, ${pname(lead)}`), h("p", { class: "g-stat-n" }, count(value)), h("p", { class: "g-stat-sub" }, isNum(value) ? readAt(at) : "not reported"));
+      if (line?.values.some(isNum)) t.append(sparkline(line.values, { color: pcolor(lead), width: 200, height: 40, cls: "cp-spark g-stat-spark", wash: true }));
       tiles.append(t);
     };
-    tileFor("Followers", followersFor(r, lead));
-    for (const mt of ["views", "likes", "comments"].filter((x) => x !== metric).slice(0, 2)) tileFor(cap(mt), lineFor(r, mt, lead));
+    const folLine = followersFor(r, lead);
+    const fol = latest(folLine?.values);
+    tileFor("Followers", folLine, fol?.value, fol && r.hours[fol.index]);
+    for (const mt of ["views", "likes", "comments"].filter((x) => x !== metric).slice(0, 2)) {
+      const x = newestTotal(leadPosts, mt);
+      tileFor(cap(mt), lineFor(r, mt, lead), x.total, x.at);
+    }
     root.append(h("div", { class: "g-hero-row" }, hero, tiles));
 
     const cards = h("div", { class: "g-cards" });
@@ -1086,8 +1093,10 @@ export function mount(root, ctx) {
       const { body, table } = chartCard(cards, { title: "Followers per platform", note: "Each panel has its own scale. Shaded hours have no snapshot.", cls: "g-wide" });
       const grid = h("div", { class: "g-multiples" });
       const none = h("ul", { class: "g-fol-empty" });
-      body.append(h("div", { class: "g-fol-wrap" }, grid, h("div", { class: "g-fol-side" }, h("p", { class: "g-fol-side-title" }, "No follower count yet"), none)));
+      const wrap = h("div", { class: "g-fol-wrap" }, grid);
+      body.append(wrap);
       const shown = [];
+      const cells = [];
       for (const pl of PLATFORMS) {
         const line = followersFor(r, pl);
         const lvv = line ? latest(line.values) : null;
@@ -1099,6 +1108,12 @@ export function mount(root, ctx) {
         shown.push({ label: pname(pl), color: pcolor(pl), values: line.values });
         const cell = h("div", { class: "g-multiple" }, h("div", { class: "g-multiple-head" }, platformTag(pl), h("span", {}, h("strong", {}, fmt.format(lvv.value)), h("span", { class: "g-muted g-small" }, ` at ${hourLabel(r.hours[lvv.index])}`))));
         grid.append(cell);
+        cells.push({ cell, pl, line });
+      }
+      if (none.children.length) wrap.append(h("div", { class: "g-fol-side" }, h("p", { class: "g-fol-side-title" }, "No follower count yet"), none));
+      else wrap.classList.add("g-fol-all");
+      // Drawn once every panel is in place: a chart is as wide as its panel.
+      for (const { cell, pl, line } of cells) {
         lines(cell, { hours: r.hours, series: [{ label: `${pname(pl)} followers`, color: pcolor(pl), values: line.values }], height: 170, compactAxis: true, endLabels: false, ariaLabel: `${pname(pl)} followers at each hour` });
       }
       if (!shown.length) grid.append(h("p", { class: "g-chart-empty" }, "No platform has reported a follower count yet."));
@@ -1107,10 +1122,10 @@ export function mount(root, ctx) {
 
     // Totals over time.
     {
-      const series = withData.map((p) => ({ label: pname(p), color: pcolor(p), values: lineFor(r, metric, p).values }));
+      const series = withData.map((p) => ({ label: pname(p), color: pcolor(p), values: lineFor(r, metric, p).values, partial: partialHours(r, p) }));
       const { body, table } = chartCard(cards, {
         title: `Total ${metric} per platform`,
-        note: series.length ? "The sum over each platform's stored posts at each hour. Shaded hours have no snapshot." : null,
+        note: series.length ? ["The sum over each platform's stored posts at each hour. Shaded hours have no snapshot.", partialNote(r)].filter(Boolean).join(" ") : null,
         cls: "g-wide",
       });
       if (!series.length) {

@@ -88,6 +88,9 @@ export function pathFor(values, x, y) {
   return { d, lone };
 }
 
+/** A series' value at an hour in words. `partial` holds the hours whose snapshot read only some posts. */
+export const said = (sr, hours, i) => (isNum(sr.values[i]) ? fmt.format(sr.values[i]) : sr.partial?.has(hours[i]) ? "some posts not read" : "no snapshot");
+
 /** [start, end) index ranges where every series is null: the shaded gaps. */
 export function gaps(n, series) {
   const out = [];
@@ -298,9 +301,9 @@ export function lines(parent, { hours, series, width, height = 240, compactAxis 
       at,
       hourLabel(hours[i]),
       series
-        .map((sr) => ({ color: sr.color, label: sr.label, v: sr.values[i] }))
+        .map((sr) => ({ color: sr.color, label: sr.label, v: sr.values[i], said: said(sr, hours, i) }))
         .sort((a, b) => (b.v ?? -1) - (a.v ?? -1))
-        .map((r) => ({ color: r.color, label: r.label, value: isNum(r.v) ? fmt.format(r.v) : "no snapshot" })),
+        .map((r) => ({ color: r.color, label: r.label, value: r.said })),
     );
   };
   const hide = () => {
@@ -321,11 +324,11 @@ export function lines(parent, { hours, series, width, height = 240, compactAxis 
   return root;
 }
 
-/** The table twin of `lines`: every hour, "no snapshot" where none was stored. */
+/** The table twin of `lines`: every hour, and why where there is no number. */
 export function linesTable(hours, series) {
   return dataTable(
     ["Hour", ...series.map((sr) => sr.label)],
-    hours.map((hr, i) => [hourLabel(hr), ...series.map((sr) => (isNum(sr.values[i]) ? fmt.format(sr.values[i]) : "no snapshot"))]),
+    hours.map((hr, i) => [hourLabel(hr), ...series.map((sr) => said(sr, hours, i))]),
   );
 }
 
