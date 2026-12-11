@@ -55,6 +55,7 @@ fn fake_youtube(dir: &Path) -> PathBuf {
 case "$1 $2" in
   "info --json") echo '{"schema":"cli-info/v1","name":"fake","version":"1.0.0","profiles":["social/v1"]}' ;;
   "accounts list") echo '{"schema":"account-list/v1","items":[{"platform":"youtube","id":"UCdummy","name":"Example Studio","followers":3,"following":null,"posts":1}]}' ;;
+  "comments list") echo "$*" >> "$(dirname "$0")/yt-calls"; echo '{"schema":"comment-list/v1","items":[{"platform":"youtube","post_id":"dummyVid001","comment_id":"UgzDummyComment01","author":"Commenter A","text":"<img src=x onerror=alert(1)>","created_at":"2026-12-09T15:00:00Z","likes":null,"yours":false,"replies":[]}]}' ;;
   "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"dummyVid001","title":"Snowy Harbour","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
   *) exit 2 ;;
 esac
@@ -293,6 +294,76 @@ fn linking_suggestions_needs_writes_and_skips_what_no_longer_stands() {
         (0, 1),
         "a second click links nothing twice"
     );
+}
+
+#[test]
+fn a_thread_is_read_only_when_posted_for_and_then_kept() {
+    let p = Portal::new();
+    let s = p.serve(false);
+    let calls = || {
+        std::fs::read_to_string(p.root.join("yt-calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let path = "/api/thread?platform=youtube&post=dummyVid001";
+    assert_eq!(s.get(path, &[]).status, 403, "needs the secret");
+    assert!(s.api(path).json()["thread"].is_null());
+    assert!(s.api("/api/people").json()["platforms"][0]["people"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(calls(), 0, "a GET runs no tool");
+
+    let body = r#"{"platform":"youtube","post_id":"dummyVid001"}"#;
+    assert_eq!(
+        s.request(
+            "POST",
+            "/api/thread",
+            &[("Content-Type", "application/json")],
+            body
+        )
+        .status,
+        403,
+        "nothing but this page may ask"
+    );
+    for (body, status) in [
+        (r#"{"platform":"youtube","post_id":"--help"}"#, 404),
+        (r#"{"platform":"example","post_id":"dummyVid001"}"#, 404),
+        (r#"{"platform":"youtube"}"#, 400),
+    ] {
+        assert_eq!(s.post("/api/thread", body).status, status, "{body}");
+    }
+    for (body, status) in [
+        (r#"{"platform":"example","what":"comments"}"#, 400),
+        (r#"{"platform":"youtube","what":"everything"}"#, 400),
+    ] {
+        assert_eq!(s.post("/api/people/refresh", body).status, status, "{body}");
+    }
+    assert_eq!(calls(), 0, "only a post the store holds is asked about");
+
+    // Read-only, and still allowed: it changes nothing on the platform.
+    let r = s.post("/api/thread", body);
+    assert_eq!(r.status, 200);
+    let read = r.json()["thread"].clone();
+    assert_eq!(read["comments"][0]["text"], "<img src=x onerror=alert(1)>");
+    assert_eq!(calls(), 1);
+    assert_eq!(s.api(path).json()["thread"], read);
+    let people = s.api("/api/people").json();
+    assert_eq!(
+        people["platforms"][0]["people"][0]["name"], "Commenter A",
+        "{people}"
+    );
+    assert_eq!(calls(), 1);
+
+    let r = s.post(
+        "/api/people/refresh",
+        r#"{"platform":"youtube","what":"followers"}"#,
+    );
+    assert!(r.json()["problems"][0]
+        .as_str()
+        .unwrap()
+        .contains("no command that lists followers"));
 }
 
 #[test]

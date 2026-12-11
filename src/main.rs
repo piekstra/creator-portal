@@ -12,7 +12,9 @@ mod art;
 mod config;
 mod import;
 mod inbox;
+mod kept;
 mod paths;
+mod people;
 mod plan;
 mod platforms;
 mod playlists;
@@ -94,6 +96,20 @@ enum Command {
         #[arg(long = "platform")]
         platforms: Vec<String>,
     },
+    /// One post's comments and the replies under each, read fresh from its
+    /// platform (or with --kept, as last read).
+    Comments {
+        platform: String,
+        post: String,
+        /// Show the copy last read, and call no tool.
+        #[arg(long)]
+        kept: bool,
+    },
+    /// Who comments and who follows on each platform, as last read.
+    People {
+        #[command(subcommand)]
+        cmd: Option<PeopleCmd>,
+    },
     /// Reply to a comment: re-reads its thread, shows the platform tool's
     /// dry run, and sends once confirmed (--force when not interactive).
     Reply(ReplyArgs),
@@ -154,6 +170,21 @@ enum PlaylistsCmd {
         /// sign-in may ask for the Keychain).
         #[arg(long)]
         live: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PeopleCmd {
+    /// Read a platform's people again with its tool, whose sign-in may ask
+    /// for the Keychain: run it at the screen.
+    Refresh {
+        platform: String,
+        /// Read every post's comments; a few seconds a post.
+        #[arg(long, required_unless_present = "followers")]
+        comments: bool,
+        /// Read who follows you and who you follow (Divoom only).
+        #[arg(long)]
+        followers: bool,
     },
 }
 
@@ -503,11 +534,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         }
                     },
                 );
-                return if failed {
-                    Err(CliError::Upstream(r.problems.join("; ")))
-                } else {
-                    Ok(())
-                };
+                if failed {
+                    exit_after_document();
+                }
+                return Ok(());
             }
             let v = playlists::view(&cfg, &store, &rec, &data)?;
             output::emit(json_mode, "creator-portal-playlists", to_value(&v), |_| {
@@ -599,6 +629,12 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             });
             Ok(())
         }
+        Command::Comments {
+            platform,
+            post,
+            kept,
+        } => comments(cli, platform, post, *kept),
+        Command::People { cmd } => people_cmd(cli, cmd.as_ref()),
         Command::Reply(a) => reply(cli, a),
         Command::Link {
             suggested: true,
@@ -735,6 +771,150 @@ fn post_line(p: &views::PostRow) -> String {
     )
 }
 
+fn comments(cli: &Cli, platform: &str, post: &str, kept: bool) -> Result<(), CliError> {
+    let cfg = config::load(cli.config.as_deref())?;
+    cfg.platform(platform)?;
+    let data = paths::ensure_data_dir()?;
+    let thread = if kept {
+        people::kept_thread(&data, platform, post)
+            .map_err(CliError::Other)?
+            .ok_or_else(|| CliError::NotFound(format!("{platform} post {post} was never read")))?
+    } else {
+        people::read_thread(&cfg, &data, platform, post).map_err(|p| {
+            refusal(inbox::Refusal {
+                state: p.state.into(),
+                detail: p.detail,
+            })
+        })?
+    };
+    let doc = json!({"platform": platform, "post": post, "thread": to_value(&thread)});
+    output::emit(cli.common.json, "creator-portal-comments", doc, |_| {
+        let line = |c: &pk_cli_social::Comment, under: &str| {
+            println!(
+                "{under}{} {} {}: {}",
+                c.comment_id,
+                c.created_at.as_deref().unwrap_or("-"),
+                if c.yours {
+                    "you".into()
+                } else {
+                    pk_cli_social::one_line(&c.author, 40)
+                },
+                pk_cli_social::one_line(&c.text, 200)
+            );
+        };
+        for c in &thread.comments {
+            line(c, "");
+            c.replies.iter().for_each(|r| line(r, "  "));
+        }
+        println!(
+            "{} read at {}{}",
+            thread.comments.len(),
+            thread.read_at,
+            if thread.more {
+                "; the post has more"
+            } else {
+                ""
+            }
+        );
+    });
+    Ok(())
+}
+
+fn people_cmd(cli: &Cli, cmd: Option<&PeopleCmd>) -> Result<(), CliError> {
+    let cfg = config::load(cli.config.as_deref())?;
+    let data = paths::ensure_data_dir()?;
+    let store = Store::open(&data)?;
+    let posts = views::posts(&store, &views::records(&cfg, &store)?)?;
+    if let Some(PeopleCmd::Refresh {
+        platform,
+        comments,
+        followers,
+    }) = cmd
+    {
+        cfg.platform(platform)?;
+        let asked = [
+            (*comments, people::What::Comments),
+            (*followers, people::What::Followers),
+        ];
+        let mut done = Vec::new();
+        for (_, what) in asked.into_iter().filter(|(on, _)| *on) {
+            done.push(people::refresh(&cfg, &posts, &data, platform, what));
+            // A sign-in that failed once would fail, and ask, again.
+            if !done.last().unwrap().problems.is_empty() {
+                break;
+            }
+        }
+        let problems: Vec<String> = done.iter().flat_map(|r| r.problems.clone()).collect();
+        output::emit(
+            cli.common.json,
+            "creator-portal-people-refresh",
+            json!({"done": to_value(&done)}),
+            |_| {
+                for r in &done {
+                    if let Some((read, of)) = r.posts {
+                        println!("read the comments on {read} of {of} posts");
+                    }
+                    for (n, what) in [(r.followers, "followers"), (r.following, "followed")] {
+                        if let Some(n) = n {
+                            println!("read {n} {what}");
+                        }
+                    }
+                }
+                for p in &problems {
+                    eprintln!("problem: {p}");
+                }
+            },
+        );
+        if !problems.is_empty() {
+            exit_after_document();
+        }
+        return Ok(());
+    }
+    let v = people::view(&cfg, &posts, &data);
+    output::emit(
+        cli.common.json,
+        "creator-portal-people",
+        to_value(&v),
+        |_| {
+            for p in &v.platforms {
+                println!(
+                    "{}: {} comments on {} posts read, {} posts not read; followers {}",
+                    p.platform,
+                    p.comments.comments,
+                    p.comments.posts,
+                    p.comments.unread,
+                    match (&p.followers, &p.no_lists) {
+                        (Some(l), _) => format!("{} at {}", l.count, l.read_at),
+                        (None, Some(why)) => format!("- ({why})"),
+                        (None, None) => "not read yet".into(),
+                    }
+                );
+                for x in &p.people {
+                    println!(
+                        "  {}: {} comments{}",
+                        pk_cli_social::one_line(&x.name, 40),
+                        x.comments.map_or("-".into(), |n| n.to_string()),
+                        x.last_comment_at
+                            .as_deref()
+                            .map(|t| format!(", last {t}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            for p in &v.problems {
+                eprintln!("problem: {p}");
+            }
+        },
+    );
+    Ok(())
+}
+
+/// Exit as an upstream failure when the document already printed says what
+/// failed: an error returned from here would print a second one.
+fn exit_after_document() -> ! {
+    std::process::exit(5)
+}
+
 fn refusal(r: inbox::Refusal) -> CliError {
     let msg = format!("{}: {}", r.state, r.detail);
     match r.state.as_str() {
@@ -838,8 +1018,7 @@ fn reply(cli: &Cli, a: &ReplyArgs) -> Result<(), CliError> {
         println!("{}: {}", sent.outcome, sent.detail);
     });
     if sent.outcome != "sent" {
-        // The document above is the answer; exit without a second one.
-        std::process::exit(5);
+        exit_after_document();
     }
     Ok(())
 }

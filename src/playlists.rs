@@ -16,7 +16,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
@@ -25,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{self, Config};
+use crate::kept;
 use crate::runner::{self, FileLock, Outcome, PlatformLock};
 use crate::store::{self, Store};
 use crate::views::{self, PostRow, Records};
@@ -227,13 +227,8 @@ pub struct Named {
 
 // ---- reading -----------------------------------------------------------------------
 
-fn read_json(path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 fn read_plan(path: &Path) -> Result<PlanFile, String> {
-    let v = read_json(path)?;
+    let v = kept::read_json(path)?;
     let plan: PlanFile =
         serde_json::from_value(v).map_err(|e| format!("{}: {e}", path.display()))?;
     if plan.schema != PLAN_SCHEMA {
@@ -247,8 +242,8 @@ fn read_plan(path: &Path) -> Result<PlanFile, String> {
 }
 
 fn read_library(path: &Path) -> Result<Library, String> {
-    let lib: Library =
-        serde_json::from_value(read_json(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+    let lib: Library = serde_json::from_value(kept::read_json(path)?)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if lib.schema != LIBRARY_SCHEMA {
         return Err(format!(
             "{}: schema {:?}, expected {LIBRARY_SCHEMA:?}",
@@ -347,53 +342,35 @@ struct KeptLive {
     truncated: bool,
 }
 
-/// A kept copy that cannot be used, and how to get one that can.
-fn unusable(path: &Path, why: impl std::fmt::Display, again: &str) -> String {
-    format!("{}: {why}; {again}", path.display())
-}
-
-/// `None` when the account was never read; an error when the copy is there
-/// and cannot be used, so it is not taken for never read.
+/// `None` when the account was never read.
 fn read_live(data: &Path) -> Result<Option<KeptLive>, String> {
     const AGAIN: &str = "read the account's playlists again";
     let path = data.join(LIVE_FILE);
-    if !path.exists() {
+    let Some(v) = kept::read(&path, "/schema", LIVE_SCHEMA, AGAIN)? else {
         return Ok(None);
-    }
-    let v = read_json(&path).map_err(|e| format!("{e}; {AGAIN}"))?;
-    if v["schema"] != LIVE_SCHEMA {
-        return Err(unusable(
-            &path,
-            format!("schema {}, expected {LIVE_SCHEMA}", v["schema"]),
-            AGAIN,
-        ));
-    }
+    };
     match (v["read_at"].as_str(), v["lists"].as_array()) {
         (Some(at), Some(lists)) => Ok(Some(KeptLive {
             read_at: at.to_string(),
             lists: lists.clone(),
             truncated: v["truncated"] == true,
         })),
-        _ => Err(unusable(&path, "no reading time or lists in it", AGAIN)),
+        _ => Err(kept::unusable(
+            &path,
+            "no reading time or lists in it",
+            AGAIN,
+        )),
     }
 }
 
-/// The flow document as last measured, by the same rule.
+/// The flow document as last measured.
 fn read_flow(data: &Path) -> Result<Option<Value>, String> {
-    const AGAIN: &str = "measure the cuts again";
-    let path = data.join(FLOW_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let v = read_json(&path).map_err(|e| format!("{e}; {AGAIN}"))?;
-    if v["doc"]["schema"] != FLOW_SCHEMA {
-        return Err(unusable(
-            &path,
-            format!("schema {}, expected {FLOW_SCHEMA}", v["doc"]["schema"]),
-            AGAIN,
-        ));
-    }
-    Ok(Some(v))
+    kept::read(
+        &data.join(FLOW_FILE),
+        "/doc/schema",
+        FLOW_SCHEMA,
+        "measure the cuts again",
+    )
 }
 
 /// The playlists view: never runs a tool.
@@ -586,29 +563,6 @@ pub struct Refreshed {
     pub problems: Vec<String>,
 }
 
-/// Write a kept copy whole or not at all. The temporary file's name is this
-/// call's own, so two writers never share one.
-fn write_atomic(path: &Path, v: &Value) -> Result<(), CliError> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let failed = |e: &dyn std::fmt::Display| CliError::Other(format!("{}: {e}", path.display()));
-    let bytes = serde_json::to_vec_pretty(v).map_err(|e| failed(&e))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("kept.json");
-    let tmp = path.with_file_name(format!(
-        ".{name}.{}-{}.tmp",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::write(&tmp, bytes)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            failed(&e)
-        })
-}
-
 fn pixoo(cfg: &Config) -> Result<PathBuf, String> {
     let program = cfg.pixoo.clone().unwrap_or_else(|| "pixoo".into());
     runner::resolve(&program).ok_or_else(|| format!("{program} is not installed"))
@@ -657,7 +611,7 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
         lists.push(show);
     }
     let n = lists.len();
-    write_atomic(
+    kept::write(
         &data.join(LIVE_FILE),
         &json!({
             "schema": LIVE_SCHEMA,
@@ -688,7 +642,7 @@ fn posts_file(cfg: &Config, store: &Store, rec: &Records, path: &Path) -> Result
             }))
         })
         .collect();
-    write_atomic(
+    kept::write(
         path,
         &json!({"schema": "pixoo-community-posts/v1", "posts": posts}),
     )
@@ -750,7 +704,7 @@ fn refresh_flow(cfg: &Config, store: &Store, rec: &Records, data: &Path) -> Resu
             doc["schema"]
         ));
     }
-    write_atomic(
+    kept::write(
         &data.join(FLOW_FILE),
         &json!({"read_at": store::now(), "exit": exit, "doc": doc}),
     )
@@ -1034,7 +988,7 @@ mod tests {
             let e = read_flow(d.path()).expect_err(text);
             assert!(e.contains("measure the cuts again"), "{e}");
         }
-        write_atomic(
+        kept::write(
             &d.path().join(LIVE_FILE),
             &json!({"schema": LIVE_SCHEMA, "read_at": "2026-12-09T15:05:00Z", "lists": [], "truncated": true}),
         )
@@ -1042,24 +996,6 @@ mod tests {
         let live = read_live(d.path()).unwrap().unwrap();
         assert_eq!(live.read_at, "2026-12-09T15:05:00Z");
         assert!(live.truncated);
-    }
-
-    #[test]
-    fn writers_of_one_copy_never_share_a_temporary_file() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join(FLOW_FILE);
-        std::thread::scope(|s| {
-            for n in 0..8 {
-                let path = &path;
-                s.spawn(move || {
-                    for _ in 0..20 {
-                        write_atomic(path, &json!({"n": n, "pad": "x".repeat(4096)})).unwrap();
-                    }
-                });
-            }
-        });
-        assert!(read_json(&path).unwrap()["n"].is_i64());
-        assert_eq!(files(d.path()), [FLOW_FILE], "nothing left behind");
     }
 
     #[test]

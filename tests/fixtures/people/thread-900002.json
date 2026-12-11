@@ -1,0 +1,28 @@
+{
+  "schema": "comment-list/v1",
+  "items": [
+    {
+      "platform": "divoom",
+      "post_id": "900002",
+      "comment_id": "100000004",
+      "author": "Commenter A renamed",
+      "author_id": "900071",
+      "text": "Another good one",
+      "created_at": "2026-12-05T15:00:00Z",
+      "likes": null,
+      "yours": false,
+      "replies": [],
+      "replies_cut": true
+    },
+    {
+      "platform": "divoom",
+      "post_id": "900002",
+      "comment_id": "100000005",
+      "author": "Commenter D",
+      "text": "No id on this one",
+      "likes": null,
+      "yours": false,
+      "replies": []
+    }
+  ]
+}

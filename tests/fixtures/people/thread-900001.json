@@ -1,0 +1,40 @@
+{
+  "schema": "comment-list/v1",
+  "items": [
+    {
+      "platform": "divoom",
+      "post_id": "900001",
+      "comment_id": "100000001",
+      "author": "Commenter A",
+      "author_id": "900071",
+      "text": "Lovely colours <b>here</b>",
+      "created_at": "2026-12-01T15:00:00Z",
+      "likes": 2,
+      "yours": false,
+      "replies": [
+        {
+          "platform": "divoom",
+          "post_id": "900001",
+          "comment_id": "100000002",
+          "author": "Example Studio",
+          "author_id": "900070",
+          "text": "Thank you!",
+          "created_at": "2026-12-01T16:00:00Z",
+          "likes": null,
+          "yours": true
+        },
+        {
+          "platform": "divoom",
+          "post_id": "900001",
+          "comment_id": "100000003",
+          "author": "Commenter B",
+          "author_id": "900072",
+          "text": "Mine too",
+          "created_at": "2026-12-03T09:00:00Z",
+          "likes": 0,
+          "yours": false
+        }
+      ]
+    }
+  ]
+}
