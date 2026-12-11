@@ -1,0 +1,8 @@
+{
+  "schema": "pixoo-community-following/v1",
+  "following": [
+    {"user_id": 900071, "name": "Commenter A", "follows_you": null},
+    {"user_id": 900074, "name": "Example Artist", "follows_you": null}
+  ],
+  "truncated": true
+}

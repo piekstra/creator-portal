@@ -51,10 +51,12 @@ const ASSETS: &[(&str, &str)] = assets![
     "/core/dom.js",
     "/core/format.js",
     "/core/model.js",
+    "/core/people.js",
     "/core/player.js",
     "/core/playlists.js",
     "/core/router.js",
     "/core/skin.js",
+    "/core/thread.js",
     "/core/ui.js",
     "/skins/console/skin.css",
     "/skins/console/skin.js",
@@ -430,6 +432,22 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
                 content.designs.iter().map(|d| d.slug.as_str()),
             )})
         }
+        // What is kept; the POST of the same name reads it again.
+        "/api/thread" => {
+            let (Some(p), Some(id)) = (q.get("platform"), q.get("post")) else {
+                return Err(CliError::Usage("a thread needs platform and post".into()));
+            };
+            match crate::people::kept_thread(&state.data, p, id) {
+                Ok(t) => json!({"platform": p, "post": id, "thread": t}),
+                Err(e) => json!({"platform": p, "post": id, "thread": null, "problem": e}),
+            }
+        }
+        "/api/people" => serde_json::to_value(crate::people::view(
+            &cfg,
+            &views::content_posts(&store, &views::records(&cfg, &store)?)?,
+            &state.data,
+        ))
+        .unwrap(),
         "/api/inbox" => {
             drop(store);
             let inbox = inbox::read(&cfg, &state.data, &[]);
@@ -448,6 +466,18 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
 #[derive(Deserialize)]
 struct Confirm {
     token: String,
+}
+
+#[derive(Deserialize)]
+struct ThreadBody {
+    platform: String,
+    post_id: String,
+}
+
+#[derive(Deserialize)]
+struct PeopleBody {
+    platform: String,
+    what: crate::people::What,
 }
 
 #[derive(Deserialize)]
@@ -546,6 +576,46 @@ fn post_api(state: &State, path: &str, body: Value) -> (u16, Value) {
             };
             let r = crate::playlists::refresh(&cfg, &store, &rec, &state.data, live);
             (200, serde_json::to_value(r).unwrap())
+        }
+        // Both run a platform's tool, which may ask for the Keychain: only
+        // when the page asks, at the screen. Neither changes anything there.
+        "/api/thread" => {
+            let t: ThreadBody = match serde_json::from_value(body) {
+                Ok(t) => t,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            let known = views::records(&cfg, &store).and_then(|r| views::posts(&store, &r));
+            match known {
+                Ok(posts)
+                    if posts
+                        .iter()
+                        .any(|p| p.platform == t.platform && p.id == t.post_id) => {}
+                Ok(_) => return err(404, "not_found", "no stored post has this id".into()),
+                Err(e) => return err(500, "failed", e.to_string()),
+            }
+            match crate::people::read_thread(&cfg, &state.data, &t.platform, &t.post_id) {
+                Ok(thread) => (
+                    200,
+                    json!({"platform": t.platform, "post": t.post_id, "thread": thread}),
+                ),
+                Err(p) => (409, json!({"error": p})),
+            }
+        }
+        "/api/people/refresh" => {
+            let r: PeopleBody = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(e) => return err(400, "invalid", e.to_string()),
+            };
+            if let Err(e) = cfg.platform(&r.platform) {
+                return err(400, "invalid", e.to_string());
+            }
+            let posts =
+                match views::records(&cfg, &store).and_then(|rec| views::posts(&store, &rec)) {
+                    Ok(p) => p,
+                    Err(e) => return err(500, "failed", e.to_string()),
+                };
+            let done = crate::people::refresh(&cfg, &posts, &state.data, &r.platform, r.what);
+            (200, serde_json::to_value(done).unwrap())
         }
         "/api/link" => {
             if !state.writes {

@@ -6,12 +6,14 @@ import { h, append, reducedMotion } from "../../core/dom.js";
 import { api, forget } from "../../core/api.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, compact, count, isNum, isStale, DASH, ago, when, hourLabel, cap, plural, now } from "../../core/format.js";
 import { sum, sums, oldest, latest, lineFor, followersFor, localDate, postKey, historyNote } from "../../core/model.js";
-import { href, go, tabOf, VIEWS, RANGES } from "../../core/router.js";
+import { href, go, under, VIEWS, RANGES } from "../../core/router.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, showTip, hideTip } from "../../core/charts.js";
 import { artImg, artUrl } from "../../core/art.js";
-import { skinSwitch, themeSwitch, refreshButton, stateBadge, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, WRITES } from "../../core/ui.js";
+import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, WRITES } from "../../core/ui.js";
 import { led, logo } from "./led.js";
 import { playlistsView } from "../../core/playlists.js";
+import { peopleView } from "../../core/people.js";
+import { threadSection, threadLink } from "../../core/thread.js";
 
 // The browser's append prints a null child as the word "null"; these skip it.
 const add = (el, ...kids) => append(el, kids);
@@ -482,9 +484,14 @@ function postRow(parent, p) {
   historyCharts(hist, p, { height: 150, compactAxis: true });
 }
 
+function backLink(route) {
+  const from = under(route);
+  return h("a", { class: "pn-back", href: href(from) }, `◀ ${cap(from.view)}`);
+}
+
 function viewDesign(main, route) {
   const d = M.design(route.slug);
-  add(main, h("a", { class: "pn-back", href: href({ view: "content" }) }, "◀ Content"));
+  add(main, backLink(route));
   if (!d) {
     add(main, empty("No such design in the plan."));
     return;
@@ -530,7 +537,7 @@ function viewDesign(main, route) {
 
 function viewPost(main, route) {
   const p = M.post(route.platform, route.id);
-  add(main, h("a", { class: "pn-back", href: href({ view: "content" }) }, "◀ Content"));
+  add(main, backLink(route));
   if (!p) {
     add(main, empty("No such post in the store."));
     return;
@@ -569,7 +576,7 @@ function viewPost(main, route) {
     ),
   );
   const list = h("section", { class: "pn-post-list" });
-  add(main, list);
+  add(main, h("section", { class: "pn-card pn-thread" }, threadSection(M, p, { comment: route.comment })), list);
   postRow(list, p);
 }
 
@@ -972,6 +979,7 @@ function drawInbox(main, doc, gen) {
           { class: "pn-msg-body" },
           h("p", { class: "pn-msg-head" }, h("strong", {}, c.author || "someone"), h("span", { class: "cp-muted" }, " on "), c.post || c.post_id, h("span", { class: "cp-muted" }, ` · ${when(c.created_at)}`), h("span", { class: "pn-msg-plat" }, platDot(c.platform), pname(c.platform))),
           h("p", { class: "pn-bubble" }, c.text),
+          threadLink(M, href, c.platform, c.post_id, c.comment_id),
           c.replies_cut ? h("p", { class: "pn-warn-note" }, toneDot("warning"), " The platform cut this thread short: check it there before answering.") : null,
           replyComposer(c, { canReply: !!canReply[c.platform] }),
         ),
@@ -996,7 +1004,7 @@ function drawInbox(main, doc, gen) {
     ? h("div", { class: "cp-table-scroll pn-text-table" }, dataTable(["When", "Platform", "Reply", "Outcome"], replies.map((x) => [when(x.at), pname(x.platform), x.text, x.outcome + (x.detail ? `: ${x.detail}` : "")])))
     : h("p", { class: "cp-muted cp-small" }, "No reply sent from here yet.");
   const watchLog = events.length
-    ? h("table", { class: "cp-data pn-log" }, h("tbody", {}, events.map((e) => h("tr", {}, h("td", { class: "pn-log-at" }, e.at.slice(5)), h("td", {}, h("span", { class: "pn-tag" }, e.kind.replace(/_/g, " ").toLowerCase())), h("td", {}, e.detail)))))
+    ? h("table", { class: "cp-data pn-log" }, h("tbody", {}, events.map((e) => h("tr", {}, h("td", { class: "pn-log-at" }, e.at.slice(5)), h("td", {}, h("span", { class: "pn-tag" }, e.kind.replace(/_/g, " ").toLowerCase())), h("td", {}, e.detail, e.post_id ? [" ", threadLink(M, href, w.platform, e.post_id, e.comment_id)] : null)))))
     : h("p", { class: "cp-muted cp-small" }, "No watcher events.");
 
   add(main, 
@@ -1041,7 +1049,14 @@ function viewPlaylists(main) {
   return playlistsView(body, M);
 }
 
-const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, inbox: viewInbox };
+function viewPeople(main) {
+  add(main, viewHead("People", "Who comments on your posts and who follows you, one line a person, as each was last read.", []));
+  const body = h("div", { class: "pn-people" });
+  add(main, body);
+  return peopleView(body, M);
+}
+
+const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, people: viewPeople, inbox: viewInbox };
 let mainEl = null;
 let channelsEl = null;
 let tabsEls = [];
@@ -1107,11 +1122,12 @@ export function mount(root, ctx) {
       modeEl.textContent = M.writes ? "Writes on" : "Read-only";
       modeEl.title = M.writes ? "Replies and links can be sent from this page" : "Replies and links need serve --writes";
       modeEl.classList.toggle("writes", M.writes);
-      const tab = tabOf(route);
+      const tab = under(route).view;
       for (const t of tabsEls) {
         if (t.dataset.view === tab) t.setAttribute("aria-current", "page");
         else t.removeAttribute("aria-current");
       }
+      showCurrent(tabsEls[0].parentElement);
       updateBadge();
       drawChannels(channelsEl);
       loadPlan().then(() => M === m && channelsEl.isConnected && drawChannels(channelsEl));

@@ -3,13 +3,14 @@
 //
 //   #/content                    the designs and their posts
 //   #/design/<slug>              one design
-//   #/post/<platform>/<id>       one post
+//   #/post/<platform>/<id>       one post and its comments; /<comment id> after it shows that one
 //   #/calendar[/<yyyy-mm-dd>]    the plan, around a day
 //   #/reception[/<days>]         how the work was received, over 7, 30 or 90 days
 //   #/playlists                  each playlist and custom page, played as the panel plays it
+//   #/people                     who comments and who follows
 //   #/inbox                      unanswered comments (reads every platform)
 
-export const VIEWS = ["content", "calendar", "reception", "playlists", "inbox"];
+export const VIEWS = ["content", "calendar", "reception", "playlists", "people", "inbox"];
 export const RANGES = [7, 30, 90];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,12 +27,12 @@ export function parse(hash = location.hash) {
         return x;
       }
     });
-  const [view, a, b] = parts;
+  const [view, a, b, c] = parts;
   switch (view) {
     case "design":
       return a ? { view: "design", slug: a } : { view: "content" };
     case "post":
-      return a && b ? { view: "post", platform: a, id: b } : { view: "content" };
+      return a && b ? { view: "post", platform: a, id: b, ...(c ? { comment: c } : {}) } : { view: "content" };
     case "calendar":
       return { view: "calendar", date: DAY.test(a || "") ? a : null };
     case "reception": {
@@ -40,6 +41,8 @@ export function parse(hash = location.hash) {
     }
     case "playlists":
       return { view: "playlists" };
+    case "people":
+      return { view: "people" };
     case "inbox":
       return { view: "inbox" };
     default:
@@ -53,13 +56,15 @@ export function href(r) {
     case "design":
       return `#/design/${e(r.slug)}`;
     case "post":
-      return `#/post/${e(r.platform)}/${e(r.id)}`;
+      return `#/post/${e(r.platform)}/${e(r.id)}${r.comment ? `/${e(r.comment)}` : ""}`;
     case "calendar":
       return r.date ? `#/calendar/${r.date}` : "#/calendar";
     case "reception":
       return r.days && r.days !== 30 ? `#/reception/${r.days}` : "#/reception";
     case "playlists":
       return "#/playlists";
+    case "people":
+      return "#/people";
     case "inbox":
       return "#/inbox";
     default:
@@ -69,6 +74,13 @@ export function href(r) {
 
 /** The tab a route belongs to: a design or post lives under Content. */
 export const tabOf = (r) => (r.view === "design" || r.view === "post" ? "content" : r.view);
+
+let view = { view: "content" };
+/** The view this address is, or the one the design or post it names was opened from. */
+export function under(r) {
+  if (r.view !== "design" && r.view !== "post") view = r;
+  return view;
+}
 
 export function go(r, { replace = false } = {}) {
   const to = typeof r === "string" ? r : href(r);

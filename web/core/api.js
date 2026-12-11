@@ -53,6 +53,7 @@ export function forget(prefix) {
   for (const k of [...cache.keys()]) if (!prefix || k.startsWith(prefix)) cache.delete(k);
 }
 
+const reading = new Map();
 const q = (o) =>
   Object.entries(o)
     .filter(([, v]) => v !== undefined && v !== null)
@@ -74,6 +75,23 @@ export const api = {
     forget("playlists");
     return r;
   },
+  /** A post's comments as last read; runs no tool. */
+  thread: (platform, post) => call(`/api/thread?${q({ platform, post })}`),
+  /** Read a post's comments now with its platform's tool; two asks at once share one reading. */
+  readThread: (platform, post_id) => {
+    const key = `${platform}:${post_id}`;
+    if (!reading.has(key)) {
+      const p = call("/api/thread", { platform, post_id }).finally(() => {
+        reading.delete(key);
+        forget("people");
+      });
+      reading.set(key, p);
+    }
+    return reading.get(key);
+  },
+  people: () => once("people", () => call("/api/people")),
+  /** Run a platform's tool for every post's comments, or its followers. what: "comments" or "followers". */
+  refreshPeople: (platform, what) => call("/api/people/refresh", { platform, what }).finally(() => forget("people")),
   /** Runs every platform's tool: call only from the Inbox. */
   inbox: () => once("inbox", () => call("/api/inbox")),
   /** True once the inbox has been read in this page (its count can be shown). */

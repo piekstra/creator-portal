@@ -1,0 +1,8 @@
+{
+  "schema": "pixoo-community-followers/v1",
+  "followers": [
+    {"user_id": 900071, "name": "Commenter A", "followed_back": true},
+    {"user_id": 900073, "name": "Follower C", "followed_back": false}
+  ],
+  "truncated": false
+}

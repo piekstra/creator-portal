@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use pk_cli_social::{kind, schema, Account, Comment, Paged, Post, Unanswered, Waiting, PROFILE};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::PlatformCfg;
@@ -243,6 +243,11 @@ impl Cli {
 
     /// One post's comments, each thread with its replies (social/v1 only).
     pub fn thread(&self, post_id: &str) -> Result<Vec<Comment>, Problem> {
+        Ok(self.comments(post_id)?.items)
+    }
+
+    /// The same, saying whether the tool read all of them.
+    pub fn comments(&self, post_id: &str) -> Result<Comments, Problem> {
         if !self.mode.can_reply() {
             return Err(Problem::new(
                 "unavailable",
@@ -251,7 +256,33 @@ impl Cli {
         }
         let list: Paged<Comment> =
             self.read(&["comments", "list"], &[], &[post_id], schema::COMMENT_LIST)?;
-        Ok(list.items)
+        Ok(Comments {
+            more: list.next_cursor.is_some() || !list.warnings.is_empty(),
+            items: list.items,
+        })
+    }
+
+    /// Whether the tool can list followers. social/v1 has no such document;
+    /// `pixoo community` has its own.
+    pub fn lists_follows(cfg: &PlatformCfg) -> bool {
+        let pixoo = std::path::Path::new(&cfg.program)
+            .file_stem()
+            .is_some_and(|n| n == "pixoo");
+        cfg.legacy.as_deref() == Some("pixoo-community") || (pixoo && cfg.prefix == ["community"])
+    }
+
+    /// The followers, or those followed, and whether the list is cut short.
+    pub fn follows(&self, which: Follow) -> Result<(Vec<FollowRow>, bool), Problem> {
+        let command = match which {
+            Follow::Followers => "followers",
+            Follow::Following => "following",
+        };
+        let what = format!("{} community {command}", self.cfg.program);
+        match self.call(&[command], &[], &[], READ_TIMEOUT) {
+            Outcome::Ok(v) => pixoo_follows(&v, which)
+                .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
+            o => Err(Problem::from_outcome(&what, &o)),
+        }
     }
 
     /// `comments reply`, as a dry run or for real.
@@ -275,6 +306,63 @@ impl Cli {
             timeout,
         )
     }
+}
+
+/// One post's comments, as many as the tool read.
+#[derive(Debug, Clone)]
+pub struct Comments {
+    pub items: Vec<Comment>,
+    /// The post has more than these, or the tool warns that it may.
+    pub more: bool,
+}
+
+/// Which list of people.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    Followers,
+    Following,
+}
+
+/// One account in a list of followers, or of those followed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FollowRow {
+    pub id: String,
+    pub name: String,
+    /// The follow goes the other way too; null when the platform does not say.
+    #[serde(default)]
+    pub mutual: Option<bool>,
+}
+
+/// `pixoo-community-followers/v1` or `pixoo-community-following/v1`: the
+/// people, and whether the list is cut short. Someone without an account id
+/// cannot be told from anyone else, so a list with one in it is not whole.
+pub fn pixoo_follows(v: &Value, which: Follow) -> Result<(Vec<FollowRow>, bool), String> {
+    let (want, list, back) = match which {
+        Follow::Followers => ("pixoo-community-followers/v1", "followers", "followed_back"),
+        Follow::Following => ("pixoo-community-following/v1", "following", "follows_you"),
+    };
+    if v.get("schema").and_then(Value::as_str) != Some(want) {
+        return Err(format!("expected {want}"));
+    }
+    let items = v
+        .get(list)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no {list} array"))?;
+    let rows: Vec<FollowRow> = items
+        .iter()
+        .filter_map(|p| {
+            Some(FollowRow {
+                id: id_string(&p["user_id"])?,
+                name: p["name"].as_str().unwrap_or_default().to_string(),
+                mutual: p[back].as_bool(),
+            })
+        })
+        .collect();
+    if rows.is_empty() && !items.is_empty() {
+        return Err(format!("no one in {list} has a user_id"));
+    }
+    let cut = rows.len() < items.len() || v["truncated"].as_bool() == Some(true);
+    Ok((rows, cut))
 }
 
 /// A document of the expected schema, read into its type.
@@ -402,6 +490,39 @@ mod tests {
         assert_eq!(accounts[0].followers, Some(7));
         assert_eq!(accounts[0].id, "");
         assert!(warnings[0].contains("predates"));
+    }
+
+    #[test]
+    fn someone_without_an_id_makes_a_list_not_whole() {
+        let (rows, cut) = pixoo_follows(
+            &fixture("pixoo-community-followers-odd.json"),
+            Follow::Followers,
+        )
+        .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!((ids, cut), (vec!["900071", "900073"], true));
+        assert_eq!(rows[1].mutual, None, "not said, so not known");
+    }
+
+    #[test]
+    fn a_list_that_is_not_one_is_refused() {
+        let good = fixture("people/followers.json");
+        assert!(pixoo_follows(&good, Follow::Followers).is_ok());
+        let wrong = pixoo_follows(&good, Follow::Following).unwrap_err();
+        assert!(wrong.contains("pixoo-community-following/v1"), "{wrong}");
+
+        let mut none = good.clone();
+        none.as_object_mut().unwrap().remove("followers");
+        assert_eq!(
+            pixoo_follows(&none, Follow::Followers).unwrap_err(),
+            "no followers array"
+        );
+
+        let mut no_ids = good;
+        for p in no_ids["followers"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("user_id");
+        }
+        assert!(pixoo_follows(&no_ids, Follow::Followers).is_err());
     }
 
     #[test]

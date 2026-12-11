@@ -168,8 +168,11 @@ fn refresh_measures_cuts_without_signing_in_and_reads_the_account_only_with_live
     // Exit 2 is a failure, and the last good document stays.
     std::fs::write(e.tools.join("flow-exit"), "2").unwrap();
     let (code, r) = e.json(&["playlists", "refresh"]);
-    assert_ne!(code, 0);
-    assert!(r.is_null() || r["problems"].as_array().is_some_and(|p| !p.is_empty()));
+    assert_eq!(code, 5);
+    assert!(
+        r["problems"].as_array().is_some_and(|p| !p.is_empty()),
+        "one document, saying what failed: {r}"
+    );
     assert_eq!(e.json(&["playlists"]).1["flow"]["exit"], 1);
 
     let (code, r) = e.json(&["playlists", "refresh", "--live"]);

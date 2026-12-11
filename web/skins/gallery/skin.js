@@ -12,6 +12,8 @@ import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, leg
 import { artImg } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
+import { peopleView } from "../../core/people.js";
+import { threadSection, threadLink } from "../../core/thread.js";
 
 // ---- icons: the core set plus Gallery's own ---------------------------------------
 
@@ -21,7 +23,6 @@ const MORE = {
   up: ["M12 19V5", "M5 12l7-7 7 7"],
   down: ["M12 5v14", "M5 12l7 7 7-7"],
   minus: ["M5 12h14"],
-  users: ["M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2", "M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M23 21v-2a4 4 0 0 0-3-3.87", "M16 3.13a4 4 0 0 1 0 7.75"],
 };
 const icon = (name, size = 16) => drawIcon(MORE[name] || ICONS[name], { size });
 
@@ -30,6 +31,7 @@ const NAV = [
   ["calendar", "Calendar", "calendar"],
   ["reception", "Reception", "chart"],
   ["playlists", "Playlists", "list"],
+  ["people", "People", "users"],
   ["inbox", "Inbox", "inbox"],
 ];
 const SLOT = {
@@ -264,14 +266,14 @@ export function mount(root, ctx) {
       view = null;
       const v = h("div", { class: "g-view", "data-view": t });
       main.replaceChildren(v);
-      view = ({ content, calendar, reception, playlists, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
+      view = ({ content, calendar, reception, playlists, people, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
       window.scrollTo({ top: scroll });
     } else if (!isSheet) {
       view.update(r);
     }
     for (const [id, a] of navLinks) a.setAttribute("aria-current", id === t ? "page" : "false");
     if (r.view === "design") openDesign(r.slug);
-    else if (r.view === "post") openPost(r.platform, r.id);
+    else if (r.view === "post") openPost(r.platform, r.id, r.comment);
     else closeSheet();
   }
 
@@ -291,6 +293,15 @@ export function mount(root, ctx) {
     const body = h("div", { class: "g-pl" });
     v.append(body);
     return { leave: playlistsView(body, m) };
+  }
+
+  // ---- People ----------------------------------------------------------------------
+
+  function people(v) {
+    v.append(pageHead("People", "Who comments on your posts and who follows you, one line a person, as each was last read."));
+    const body = h("div", { class: "g-people" });
+    v.append(body);
+    return { leave: peopleView(body, m) };
   }
 
   // ---- Content ---------------------------------------------------------------------
@@ -641,8 +652,8 @@ export function mount(root, ctx) {
     return panel;
   }
 
-  function openDesign(slug, focus) {
-    const key = `design:${slug}:${focus || ""}:${gen}`;
+  function openDesign(slug, focus, comment) {
+    const key = `design:${slug}:${focus || ""}:${comment || ""}:${gen}`;
     if (sheetKey === key) return;
     const d = m.design(slug);
     if (!d) {
@@ -691,7 +702,7 @@ export function mount(root, ctx) {
       h("div", {}, h("dt", {}, "Posts"), h("dd", {}, String(d.posts.length))),
       h("div", {}, h("dt", {}, "Slug"), h("dd", {}, h("code", {}, d.slug))),
     );
-    const blocks = posts.map((p) => postBlock(p, focus && `${p.platform}:${p.id}` === focus));
+    const blocks = posts.map((p) => postBlock(p, focus && `${p.platform}:${p.id}` === focus, comment));
     const panel = sheetShell(
       key,
       { eyebrow: d.series_title || "Design", title: d.title },
@@ -708,10 +719,10 @@ export function mount(root, ctx) {
     if (focused) requestAnimationFrame(() => focused.scrollIntoView({ block: "start" }));
   }
 
-  function openPost(platform, id) {
+  function openPost(platform, id, comment) {
     const p = m.post(platform, id);
-    if (p?.design) return openDesign(p.design, `${platform}:${id}`);
-    const key = `post:${platform}:${id}:${gen}`;
+    if (p?.design) return openDesign(p.design, `${platform}:${id}`, comment);
+    const key = `post:${platform}:${id}:${comment || ""}:${gen}`;
     if (sheetKey === key) return;
     if (!p) {
       sheetShell(key, { eyebrow: pname(platform), title: id }, h("p", { class: "g-empty" }, "No stored post has this id. It may not have been read yet."));
@@ -738,12 +749,13 @@ export function mount(root, ctx) {
           ),
         ),
         h("h3", { class: "g-sheet-h" }, "The post"),
-        postBlock(p, true),
+        postBlock(p, true, comment),
       ),
     );
   }
 
-  function postBlock(p, focus) {
+  /** focus: the post the address names, whose comments are shown; the others link to theirs. */
+  function postBlock(p, focus, comment) {
     const charts = h("div", { class: "g-post-charts" });
     const block = h(
       "article",
@@ -770,7 +782,8 @@ export function mount(root, ctx) {
           ),
         ),
       ),
-      h("p", { class: "g-post-read" }, readAt(p.as_of), p.last_seen ? h("span", { class: "g-muted" }, ` · last seen in a listing ${ago(p.last_seen)}`) : null),
+      h("p", { class: "g-post-read" }, readAt(p.as_of)),
+      focus ? threadSection(m, p, { comment }) : h("p", { class: "g-post-read" }, threadLink(m, href, p.platform, p.id, null, "Comments on this post")),
       charts,
     );
     requestAnimationFrame(() => historyCharts(charts, p, { compactAxis: true, height: 160 }));
@@ -1174,7 +1187,7 @@ export function mount(root, ctx) {
           { class: "g-ask" },
           icon("inbox", 22),
           h("h2", {}, "Read the comments now?"),
-          h("p", {}, "The inbox is read when you ask: each platform's command-line tool is run to list the comments on your posts. A platform held for you is not run."),
+          h("p", {}, "The inbox is read when you ask: each platform's command-line tool is run to list the comments on your posts. That includes a platform held for you: its sign-in may ask for your password, so read it at the screen."),
           h("button", { type: "button", class: "g-btn cp-primary", onclick: start }, "Read the comments"),
         ),
       );
@@ -1226,6 +1239,7 @@ export function mount(root, ctx) {
               h("span", { class: "g-thread-meta" }, dot(w.platform), pname(w.platform), w.created_at ? ` · ${ago(w.created_at)}` : ""),
             ),
             h("p", { class: "g-bubble" }, w.text),
+            threadLink(m, href, w.platform, w.post_id, w.comment_id),
             w.replies_cut ? h("p", { class: "g-warn" }, icon("alert", 14), `${pname(w.platform)} cut this thread short: look at it there before answering.`) : null,
             replyComposer(w, { canReply: !!canReply[w.platform] }),
             a?.suggested ? h("p", { class: "g-muted g-small" }, "The art shown is the suggested design: this post is not linked yet.") : null,
@@ -1278,7 +1292,7 @@ export function mount(root, ctx) {
                     { class: `g-ev g-ev-${String(e.kind).toLowerCase()}` },
                     h("span", { class: "g-ev-time" }, watcherTime(e.at)),
                     h("span", { class: "g-ev-kind" }, KIND[e.kind] || String(e.kind).replace(/_/g, " ").toLowerCase()),
-                    h("span", { class: "g-ev-detail" }, e.detail),
+                    h("span", { class: "g-ev-detail" }, e.detail, e.post_id ? [" ", threadLink(m, href, watcher.platform, e.post_id, e.comment_id)] : null),
                   ),
                 ),
               )

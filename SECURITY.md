@@ -7,6 +7,7 @@
 | Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list | `~/.config/creator-portal/config.json` |
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
+| Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
 | Backups of the store | `backups/` in the data directory (owner-only) |
 | The scheduled job's log | `logs/` in the data directory |
 
@@ -35,10 +36,15 @@ its own sign-in, in its own keychain item or vault.
   item. It runs only when you ask (`playlists refresh --live`, or the
   page's button with that choice), never from the hourly job or a page
   view, and its result is kept as a copy in the data directory.
+- A post's comments and an account's follower lists are read by the
+  platform's tool with its own sign-in: comments when you open a post or
+  press a button, follower lists only at a button or by `people refresh`.
+  Neither is read by the hourly job. The results are kept as copies in the
+  data directory; a page view of People reads only those.
 - A change must also be a JSON `POST` from the page's own origin.
 - Replies and links need `serve --writes`. The refresh buttons do not:
-  reading the platforms, measuring the cuts and reading the account's
-  playlists change nothing on a platform, only the copies kept in the data
+  reading the platforms, their comments and followers, measuring the cuts
+  and reading the account's playlists change nothing on a platform, only the copies kept in the data
   directory. They are `POST`s with the secret from the page's own origin,
   like any change, and one refresh of the playlists runs at a time.
 - The page's Content-Security-Policy allows scripts and styles from the
