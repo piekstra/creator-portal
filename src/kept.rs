@@ -18,21 +18,44 @@ pub fn unusable(path: &Path, why: impl std::fmt::Display, again: &str) -> String
     format!("{}: {why}; {again}", path.display())
 }
 
-/// The copy at `path`, whose schema (at the JSON pointer `at`) must be
-/// `want`. `None` when nothing was kept yet; an error when the copy is there
-/// and cannot be used, so it is not taken for never read.
-pub fn read(path: &Path, at: &str, want: &str, again: &str) -> Result<Option<Value>, String> {
-    if !path.exists() {
-        return Ok(None);
+/// Why a kept copy was not read.
+#[derive(Debug, PartialEq)]
+pub enum Fault {
+    /// The file could not be read now; what it holds is not known.
+    Unread(String),
+    /// It was read, and this version cannot use it.
+    Unusable(String),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::Unread(why) | Fault::Unusable(why) => f.write_str(why),
+        }
     }
-    let v = read_json(path).map_err(|e| format!("{e}; {again}"))?;
+}
+
+impl From<Fault> for String {
+    fn from(f: Fault) -> String {
+        f.to_string()
+    }
+}
+
+/// The copy at `path`, whose schema (at the JSON pointer `at`) must be
+/// `want`. `None` when nothing was kept yet; a fault when the copy is there
+/// and cannot be used, so it is not taken for never read.
+pub fn read(path: &Path, at: &str, want: &str, again: &str) -> Result<Option<Value>, Fault> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Fault::Unread(format!("{}: {e}", path.display()))),
+    };
+    let v: Value =
+        serde_json::from_slice(&bytes).map_err(|e| Fault::Unusable(unusable(path, e, again)))?;
     let found = v.pointer(at).unwrap_or(&Value::Null);
     if found != want {
-        return Err(unusable(
-            path,
-            format!("schema {found}, expected {want}"),
-            again,
-        ));
+        let why = format!("schema {found}, expected {want}");
+        return Err(Fault::Unusable(unusable(path, why, again)));
     }
     Ok(Some(v))
 }
@@ -95,8 +118,16 @@ mod tests {
         for text in ["", "{\"schema\": ", "{}", r#"{"schema": "x/v2"}"#] {
             std::fs::write(&path, text).unwrap();
             let e = read(&path, "/schema", "x/v1", "read it again").expect_err(text);
-            assert!(e.ends_with("; read it again"), "{e}");
+            assert!(
+                matches!(&e, Fault::Unusable(why) if why.ends_with("; read it again")),
+                "{e}"
+            );
         }
+        let e = read(d.path(), "/schema", "x/v1", "again").unwrap_err();
+        assert!(
+            matches!(e, Fault::Unread(_)),
+            "a folder, not a bad copy: {e}"
+        );
         std::fs::write(&path, r#"{"doc": {"schema": "x/v1"}}"#).unwrap();
         assert!(read(&path, "/doc/schema", "x/v1", "again")
             .unwrap()

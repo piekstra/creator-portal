@@ -172,7 +172,8 @@ What was read stays in the data directory until it is read again. Reading
 all of a platform's comments or followers again drops the comments of posts
 the portal no longer has. `people forget <platform>` deletes all of it. A
 copy this version cannot use (a newer portal's, or a damaged file) is never
-written over: the next such reading sets it aside under another name.
+written over: the next such reading to come through sets it aside under
+another name, and People says where.
 
 ## Replies, exactly once
 

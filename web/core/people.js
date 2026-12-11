@@ -6,7 +6,7 @@
 import { h, icon, ICONS } from "./dom.js";
 import { api } from "./api.js";
 import { href } from "./router.js";
-import { PLATFORMS, DASH, pname, cap, count, when, ago, plural } from "./format.js";
+import { PLATFORMS, DASH, pname, count, when, ago, plural } from "./format.js";
 import { dialog, num, readAt, platformTag, toast } from "./ui.js";
 
 /** Rows shown before "Show all". */
@@ -170,10 +170,9 @@ export function peopleView(root, m) {
     for (const b of box.querySelectorAll("[data-refresh]")) b.setAttribute("aria-disabled", "true");
     try {
       const r = await api.refreshPeople(platform, what);
-      const bad = [...(r.problems || [])];
-      if (r.set_aside) bad.push(`a copy that could not be used was set aside at ${r.set_aside}`);
+      const bad = r.problems || [];
       const done = what === "comments" ? `Read the comments on ${count(r.posts?.[0] ?? 0)} of ${plural(r.posts?.[1] ?? 0, "post")}.` : `Read ${plural(r.followers ?? 0, "follower")} and ${count(r.following ?? 0)} you follow.`;
-      toast(r.problems?.length ? `Not all read: ${bad.slice(0, 3).join("; ")}${bad.length > 3 ? `; and ${bad.length - 3} more` : ""}` : bad.length ? `${done} ${cap(bad[0])}.` : done, bad.length ? "warning" : "good", 9000);
+      toast(bad.length ? `Not all read: ${bad.slice(0, 3).join("; ")}${bad.length > 3 ? `; and ${bad.length - 3} more` : ""}` : done, bad.length ? "warning" : "good", 9000);
     } catch (e) {
       toast(`Not read: ${e.message}`, "critical", 12000);
     }

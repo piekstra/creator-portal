@@ -278,14 +278,33 @@ fn a_kept_file_that_cannot_be_used_is_never_written_over() {
     let kept = std::fs::read_to_string(dir.join("divoom.json")).unwrap();
     assert_eq!(kept, newer);
 
+    e.mode("signin");
+    e.json(&["people", "refresh", "divoom", "--comments"]);
+    let kept = std::fs::read_to_string(dir.join("divoom.json")).unwrap();
+    assert_eq!(kept, newer, "nothing was read, so nothing takes its place");
+    e.mode("ok");
+
     let (code, r) = e.json(&["people", "refresh", "divoom", "--comments", "--followers"]);
     assert_eq!(code, 0, "{r}");
     let aside = r["done"][0]["set_aside"].as_str().unwrap();
     assert_eq!(std::fs::read_to_string(aside).unwrap(), newer);
     assert!(r["done"][1]["set_aside"].is_null(), "the new one is usable");
     let (_, v) = e.json(&["people"]);
-    assert!(v["problems"].is_null());
+    assert_eq!(v["problems"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["problems"][0].as_str().unwrap().starts_with(aside));
     assert_eq!(v["platforms"][0]["comments"]["posts"], 2);
+}
+
+#[test]
+fn a_kept_file_that_cannot_be_read_now_stays() {
+    let e = Env::new();
+    // A folder in its place: there, and not readable as a file.
+    let there = e.root.join("data/people/divoom.json");
+    std::fs::create_dir_all(&there).unwrap();
+    let (code, _) = e.json(&["people", "refresh", "divoom", "--followers"]);
+    assert_eq!(code, 5);
+    assert_eq!(e.calls("followers"), 0, "no tool is asked");
+    assert!(there.is_dir(), "not known to be unusable, so not moved");
 }
 
 #[test]

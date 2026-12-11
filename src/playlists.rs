@@ -371,6 +371,7 @@ fn read_flow(data: &Path) -> Result<Option<Value>, String> {
         FLOW_SCHEMA,
         "measure the cuts again",
     )
+    .map_err(String::from)
 }
 
 /// The playlists view: never runs a tool.

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::inbox::LOCK_WAIT;
-use crate::kept;
+use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
 use crate::runner::{self, FileLock, PlatformLock};
 use crate::store;
@@ -74,60 +74,82 @@ fn kept_path(data: &Path, platform: &str) -> PathBuf {
         .join(format!("{}.json", runner::safe_name(platform)))
 }
 
-fn load(data: &Path, platform: &str) -> Result<Kept, String> {
-    const AGAIN: &str = "nothing was written over it: read every post's comments, or the followers, again (a People button, or `people refresh`) to set it aside and begin a new copy";
+fn load(data: &Path, platform: &str) -> Result<Kept, Fault> {
+    const AGAIN: &str = "nothing was written over it: read every post's comments, or the followers, again (a People button, or `people refresh`) to begin a new copy and set this one aside";
     let path = kept_path(data, platform);
     match kept::read(&path, "/schema", SCHEMA, AGAIN)? {
-        Some(v) => serde_json::from_value(v).map_err(|e| kept::unusable(&path, e, AGAIN)),
+        Some(v) => {
+            serde_json::from_value(v).map_err(|e| Fault::Unusable(kept::unusable(&path, e, AGAIN)))
+        }
         None => Ok(Kept::default()),
     }
 }
 
-/// The copy for a platform, to change and then `save`. The caller holds the
-/// platform's lock from here to there, so no other call's reading is lost.
-/// One that cannot be used is refused, before any tool is called: a newer
-/// portal may have written it.
-fn load_to_change(data: &Path, platform: &str) -> Result<Kept, Problem> {
-    load(data, platform).map_err(|e| Problem::new("failed", e))
+/// What becomes of a copy this version cannot use (a newer portal's, or a
+/// damaged one) when there is something to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unusable {
+    /// It stays, and the change is refused before any tool is called.
+    Stays,
+    /// It is put under another name when the new one is saved.
+    SetAside,
 }
 
-fn save(data: &Path, platform: &str, mut k: Kept) -> Result<(), Problem> {
+/// A platform's copy being changed, under the platform's lock from `begin`
+/// to `save`, so no other call's reading is lost.
+struct Draft {
+    kept: Kept,
+    /// The file there now must be set aside first.
+    replaces: bool,
+}
+
+fn begin(data: &Path, platform: &str, unusable: Unusable) -> Result<Draft, Problem> {
+    let (kept, replaces) = match load(data, platform) {
+        Ok(k) => (k, false),
+        Err(Fault::Unusable(_)) if unusable == Unusable::SetAside => (Kept::default(), true),
+        Err(e) => return Err(Problem::new("failed", e.to_string())),
+    };
+    Ok(Draft { kept, replaces })
+}
+
+/// Save the changed copy. Says where the one it replaces was put, if any.
+fn save(data: &Path, platform: &str, draft: Draft) -> Result<Option<String>, Problem> {
     let path = kept_path(data, platform);
+    let mut k = draft.kept;
     k.schema = SCHEMA.into();
     k.platform = platform.into();
-    let write = || -> Result<(), CliError> {
+    let write = || -> Result<Option<String>, CliError> {
         if let Some(dir) = path.parent() {
             crate::paths::ensure_private_dir(dir)?;
         }
         let v = serde_json::to_value(&k).map_err(|e| CliError::Other(e.to_string()))?;
-        kept::write(&path, &v)
+        if !draft.replaces {
+            return kept::write(&path, &v).map(|()| None);
+        }
+        let stamp = store::now().replace([':', '-'], "");
+        let name = runner::safe_name(platform);
+        let aside = path.with_file_name(format!("{name}.{SET_ASIDE}{stamp}.json"));
+        std::fs::rename(&path, &aside)
+            .map_err(|e| CliError::Other(format!("{}: {e}", path.display())))?;
+        kept::write(&path, &v).inspect_err(|_| {
+            let _ = std::fs::rename(&aside, &path);
+        })?;
+        Ok(Some(aside.display().to_string()))
     };
     write().map_err(|e| Problem::new("failed", e.to_string()))
 }
 
-/// Make the copy ready for a reading of the whole platform, under its lock:
-/// one that cannot be used is renamed, never written over, and the threads
-/// of posts the store no longer has are dropped. Says where a renamed one is.
-fn tidy(data: &Path, platform: &str, posts: &[&PostRow]) -> Result<Option<String>, Problem> {
-    match load(data, platform) {
-        Ok(mut k) => {
-            let before = k.threads.len();
-            k.drop_gone(posts);
-            if k.threads.len() < before {
-                save(data, platform, k)?;
-            }
-            Ok(None)
-        }
-        Err(_) => {
-            let path = kept_path(data, platform);
-            let stamp = store::now().replace([':', '-'], "");
-            let name = runner::safe_name(platform);
-            let aside = path.with_file_name(format!("{name}.{SET_ASIDE}{stamp}.json"));
-            std::fs::rename(&path, &aside)
-                .map_err(|e| Problem::new("failed", format!("{}: {e}", path.display())))?;
-            Ok(Some(aside.display().to_string()))
-        }
+/// Drop what is kept of posts the store no longer has.
+fn prune(data: &Path, platform: &str, posts: &[&PostRow]) -> Result<(), Problem> {
+    let Ok(mut draft) = begin(data, platform, Unusable::Stays) else {
+        return Ok(()); // nothing to prune in a copy that cannot be read
+    };
+    let before = draft.kept.threads.len();
+    draft.kept.drop_gone(posts);
+    if draft.kept.threads.len() < before {
+        save(data, platform, draft)?;
     }
+    Ok(())
 }
 
 impl Kept {
@@ -213,11 +235,19 @@ pub fn read_thread(
 ) -> Result<Thread, Problem> {
     let _lock = lock(data, platform, LOCK_WAIT)?;
     let cli = open(cfg, platform)?;
-    fetch(&cli, data, platform, post_id)
+    let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays)?;
+    Ok(thread)
 }
 
-fn fetch(cli: &Cli, data: &Path, platform: &str, post_id: &str) -> Result<Thread, Problem> {
-    let mut k = load_to_change(data, platform)?;
+/// The thread, and where the copy it replaced was set aside, if it was.
+fn fetch(
+    cli: &Cli,
+    data: &Path,
+    platform: &str,
+    post_id: &str,
+    unusable: Unusable,
+) -> Result<(Thread, Option<String>), Problem> {
+    let mut draft = begin(data, platform, unusable)?;
     let got = cli.comments(post_id)?;
     let mut t = Thread {
         read_at: store::now(),
@@ -225,9 +255,9 @@ fn fetch(cli: &Cli, data: &Path, platform: &str, post_id: &str) -> Result<Thread
         comments: got.items,
     };
     t.comments.iter_mut().for_each(mark_answered);
-    k.threads.insert(post_id.to_string(), t.clone());
-    save(data, platform, k)?;
-    Ok(t)
+    draft.kept.threads.insert(post_id.to_string(), t.clone());
+    let aside = save(data, platform, draft)?;
+    Ok((t, aside))
 }
 
 // ---- the people on every platform -----------------------------------------------------
@@ -488,9 +518,16 @@ pub fn view(cfg: &Config, posts: &[PostRow], data: &Path) -> People {
     };
     for p in cfg.platforms() {
         let mut k = load(data, &p.name).unwrap_or_else(|e| {
-            out.problems.push(e);
+            out.problems.push(e.to_string());
             Kept::default()
         });
+        let aside = kept_files(data, &p.name).into_iter();
+        for f in aside.filter(|f| *f != kept_path(data, &p.name)) {
+            out.problems.push(format!(
+                "{}: a copy this version could not use, set aside; the portal that wrote it may still read it",
+                f.display()
+            ));
+        }
         let on = on_platform(posts, &p.name);
         k.drop_gone(&on);
         let read = |l: &Option<FollowList>| {
@@ -581,14 +618,11 @@ pub fn refresh(
     };
     let opened = lock(data, platform, LOCK_WAIT).and_then(|_lock| {
         let cli = open(cfg, platform)?;
-        let aside = tidy(data, platform, &on_platform(posts, platform))?;
-        Ok((cli, aside))
+        prune(data, platform, &on_platform(posts, platform))?;
+        Ok(cli)
     });
     let cli = match opened {
-        Ok((cli, aside)) => {
-            r.set_aside = aside;
-            cli
-        }
+        Ok(c) => c,
         Err(p) => {
             r.problems.push(p.detail);
             return r;
@@ -611,10 +645,11 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     wanted.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     let (mut read, mut in_a_row) = (0, 0);
     for p in &wanted {
-        let got =
-            lock(data, &platform, LOCK_WAIT).and_then(|_lock| fetch(cli, data, &platform, &p.id));
+        let got = lock(data, &platform, LOCK_WAIT)
+            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside));
         match got {
-            Ok(_) => {
+            Ok((_, aside)) => {
+                r.set_aside = r.set_aside.take().or(aside);
                 read += 1;
                 in_a_row = 0;
             }
@@ -644,7 +679,7 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
         let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
-            let mut k = load_to_change(data, &platform)?;
+            let mut draft = begin(data, &platform, Unusable::SetAside)?;
             let (people, truncated) = cli.follows(which)?;
             let n = people.len();
             let list = FollowList {
@@ -653,16 +688,20 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
                 people,
             };
             match which {
-                Follow::Followers => k.followers = Some(list),
-                Follow::Following => k.following = Some(list),
+                Follow::Followers => draft.kept.followers = Some(list),
+                Follow::Following => draft.kept.following = Some(list),
             }
-            save(data, &platform, k)?;
-            Ok(n)
+            Ok((n, save(data, &platform, draft)?))
         });
-        match (which, got) {
-            (Follow::Followers, Ok(n)) => r.followers = Some(n),
-            (Follow::Following, Ok(n)) => r.following = Some(n),
-            (_, Err(p)) => {
+        match got {
+            Ok((n, aside)) => {
+                r.set_aside = r.set_aside.take().or(aside);
+                match which {
+                    Follow::Followers => r.followers = Some(n),
+                    Follow::Following => r.following = Some(n),
+                }
+            }
+            Err(p) => {
                 let stop = stops(&p);
                 r.problems.push(p.detail);
                 if stop {
