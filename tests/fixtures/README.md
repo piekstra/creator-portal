@@ -11,6 +11,9 @@ flow document, with `pixoo.sh` (the account's lists and tunes) and
 `flow.sh` (the plan tool) standing in for the real tools; both log their
 calls beside them.
 
+`people/` holds two invented threads and follower lists, with `pixoo.sh`
+standing in for the Pixoo tool; it logs its calls beside it.
+
 `fake-social/` is a stand-in `social/v1` command-line tool for the inbox
 tests: `cli.sh` answers `info`, `comments list` and `comments reply` from
 the JSON beside it, and keeps its state (whether our reply is in the

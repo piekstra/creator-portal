@@ -241,3 +241,53 @@
   .cp-pl-stage { max-width: 320px; }
 }
 .cp-chart .cp-rule { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 4 3; }
+
+/* ---- a post's comments ---- */
+.cp-thread { display: grid; gap: 10px; min-width: 0; }
+.cp-thread-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cp-thread-head h3 { margin: 0; font-size: 1em; font-weight: 600; }
+.cp-thread-head p { margin: 2px 0 0; }
+.cp-thread [aria-disabled="true"], .cp-people [aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.cp-comments { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; min-width: 0; }
+.cp-comment { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--cp-radius); background: var(--surface); min-width: 0; }
+.cp-replies { margin-top: 6px; padding-left: 14px; border-left: 2px solid var(--line); gap: 6px; }
+.cp-replies .cp-comment { border: 0; padding: 4px 6px; background: none; border-radius: 6px; }
+.cp-comment.cp-focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cp-comment-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.cp-comment-who { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.cp-comment-when { color: var(--text-2); font-size: .84em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cp-comment-likes { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: .84em; font-variant-numeric: tabular-nums; }
+.cp-comment-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.cp-tag { font-size: .76em; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+.cp-tag-you { color: var(--text); }
+.cp-tag-wait { color: var(--warning-text); box-shadow: inset 0 0 0 1px currentColor; background: none; }
+.cp-link-btn { border: 0; background: none; padding: 2px 0; font: inherit; font-size: .88em; color: var(--text); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.cp-link-btn[hidden] { display: none; }
+.cp-thread-link { font-size: .88em; white-space: nowrap; }
+
+/* ---- the People view ---- */
+.cp-people { display: grid; gap: 20px; min-width: 0; }
+.cp-people-platform, .cp-people-watch, .cp-people-rest { display: grid; gap: 12px; }
+.cp-people p { margin: 0; }
+.cp-people h2 { margin: 0; font-size: 1.15em; }
+.cp-people-top, .cp-people-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cp-people-top .cp-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.cp-people-facts { margin: 0; display: flex; flex-wrap: wrap; gap: 10px 36px; }
+.cp-people-fact dt { color: var(--text-2); font-size: .84em; }
+.cp-people-fact dd { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.cp-people-fact dd > .cp-num { font-size: 1.5em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cp-people-list { display: grid; gap: 10px; min-width: 0; }
+.cp-people-bar .cp-seg { flex-wrap: wrap; border-radius: 16px; }
+.cp-people-bar input { font: inherit; font-size: .9em; width: 15em; max-width: 100%; height: 34px; padding: 0 12px; box-sizing: border-box; }
+.cp-filter-n { margin-left: 6px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cp-people-scroll { max-height: 560px; }
+.cp-people-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cp-people-table td, .cp-people-table th { vertical-align: top; white-space: nowrap; }
+.cp-people-table th[scope="row"] { white-space: normal; min-width: 9em; }
+.cp-people-name { font-weight: 600; overflow-wrap: anywhere; }
+.cp-people-posts { white-space: normal !important; min-width: 12em; }
+.cp-people-table .cp-no { color: var(--text-2); }
+.cp-people-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.cp-people-events li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
+.cp-people-rest ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.cp-people-rest li { display: inline-flex; gap: 8px; align-items: baseline; }

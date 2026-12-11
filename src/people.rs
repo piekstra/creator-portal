@@ -210,7 +210,8 @@ pub struct Person {
     /// Null when the lists read cannot tell.
     pub follows_you: Option<bool>,
     pub you_follow: Option<bool>,
-    /// Comments in the threads read; null when none was read.
+    /// Comments in the threads read; null when none of theirs was found and
+    /// not every thread was read whole, so there may be one.
     pub comments: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_comment_at: Option<String>,
@@ -239,7 +240,7 @@ struct Row {
 
 /// Everyone on one platform, joined by account id, or by name for a comment
 /// that carries no id.
-fn join(k: &Kept, posts: &[&PostRow]) -> Vec<Person> {
+fn join(k: &Kept, posts: &[&PostRow], all_read: bool) -> Vec<Person> {
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     let mut listed = |list: &Option<FollowList>, which: Follow| {
         for p in list.iter().flat_map(|l| &l.people) {
@@ -308,7 +309,7 @@ fn join(k: &Kept, posts: &[&PostRow]) -> Vec<Person> {
         .map(|r| {
             let known = r.id.is_some();
             let mut on: Vec<(String, usize)> = r.posts.into_iter().collect();
-            on.sort_by(|a, b| b.1.cmp(&a.1));
+            on.sort_by_key(|x| std::cmp::Reverse(x.1));
             Person {
                 follows_you: r
                     .follows_you
@@ -318,7 +319,7 @@ fn join(k: &Kept, posts: &[&PostRow]) -> Vec<Person> {
                     .or((known && whole(&k.following)).then_some(false)),
                 id: r.id,
                 name: r.name,
-                comments: (!k.threads.is_empty()).then_some(r.comments),
+                comments: (r.comments > 0 || all_read).then_some(r.comments),
                 last_comment_at: r.last.map(|(_, s)| s),
                 posts: on
                     .into_iter()
@@ -384,13 +385,15 @@ pub fn view(cfg: &Config, posts: &[PostRow], data: &Path) -> People {
                 truncated: l.truncated,
             })
         };
+        let comments = comments_read(&k, &on);
+        let all_read = comments.posts > 0 && comments.unread == 0 && comments.cut == 0;
         out.platforms.push(PlatformPeople {
             followers: read(&k.followers),
             following: read(&k.following),
             no_lists: (!Cli::lists_follows(&p))
                 .then(|| format!("{} has no command that lists followers", p.program)),
-            comments: comments_read(&k, &on),
-            people: join(&k, &on),
+            comments,
+            people: join(&k, &on, all_read),
             platform: p.name,
         });
     }

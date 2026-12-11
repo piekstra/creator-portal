@@ -6,13 +6,15 @@
 
 import { h, icon, ICONS } from "../../core/dom.js";
 import { api, forget } from "../../core/api.js";
-import { href, go, tabOf } from "../../core/router.js";
+import { href, go, under } from "../../core/router.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, isNum, DASH, ago, when, hourLabel, isStale, cap, plural, now, isoDate, stateLabel } from "../../core/format.js";
 import { sum, sums, oldest, latest, historyNote } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
-import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog } from "../../core/ui.js";
+import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
+import { peopleView } from "../../core/people.js";
+import { threadSection, threadLink } from "../../core/thread.js";
 
 // A platform with nothing yet says when the plan starts it, instead of zeros.
 const startLabel = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -24,6 +26,7 @@ const VIEWS = [
   ["calendar", "Calendar", ICONS.calendar],
   ["reception", "Reception", ICONS.chart],
   ["playlists", "Playlists", ICONS.list],
+  ["people", "People", ICONS.users],
   ["inbox", "Inbox", ICONS.inbox],
 ];
 
@@ -113,7 +116,7 @@ const newestSnapshot = () => M.platforms.map((p) => p.last_ok).filter(Boolean).s
 // ---- the shell -----------------------------------------------------------------
 
 function drawNav() {
-  const base = tabOf(R);
+  const base = under(R).view;
   el.nav.replaceChildren(
     ...VIEWS.map(([k, label, paths]) =>
       h(
@@ -127,6 +130,7 @@ function drawNav() {
       ),
     ),
   );
+  showCurrent(el.nav);
   el.platforms.replaceChildren(
     ...M.platforms.map((p) =>
       h(
@@ -152,15 +156,16 @@ const TITLES = {
   calendar: () => ["Calendar", "The plan against what went out"],
   reception: () => ["Reception", "How posts are received over time"],
   playlists: () => ["Playlists", "What the panel plays, and how each list is received"],
+  people: () => ["People", "Who comments and who follows, as last read"],
   inbox: () => ["Inbox", "Comments waiting for an answer"],
 };
 
 function drawTop() {
-  const base = tabOf(R);
+  const base = under(R).view;
   const [t, sub] = TITLES[base]();
   el.crumbs.replaceChildren(h("h1", {}, t), h("span", { class: "sub" }, sub));
   if (base === "reception") {
-    el.range.replaceChildren(segButtons("Range", [7, 30, 90].map((d) => [d, `${d} d`]), R.days, (d) => go({ view: "reception", days: d })));
+    el.range.replaceChildren(segButtons("Range", [7, 30, 90].map((d) => [d, `${d} d`]), under(R).days, (d) => go({ view: "reception", days: d })));
     el.range.hidden = false;
   } else if (base === "content") {
     el.range.replaceChildren(
@@ -644,7 +649,7 @@ function drawerHead(...lead) {
   );
 }
 
-function postDrawer(platform, id) {
+function postDrawer(platform, id, comment) {
   const p = M.post(platform, id);
   if (!p) {
     return [drawerHead(platformTag(platform), h("span", { class: "id mono" }, id)), h("div", { class: "drawer-body" }, notice("No post with this id is stored. It may not have been read yet, or the address is wrong."))];
@@ -690,6 +695,7 @@ function postDrawer(platform, id) {
         )
       : null,
     metricStrip(p.counts, p.as_of),
+    threadSection(M, p, { comment }),
     charts,
   );
   return [
@@ -784,13 +790,13 @@ function designDrawer(slug) {
 
 let drawerKey = null;
 function openDrawer(r, force = false) {
-  const key = r.view === "post" ? `post:${r.platform}:${r.id}` : `design:${r.slug}`;
+  const key = r.view === "post" ? `post:${r.platform}:${r.id}:${r.comment || ""}` : `design:${r.slug}`;
   if (!force && key === drawerKey && !el.drawer.hidden) return;
   drawerKey = key;
   el.drawer.hidden = false;
   el.scrim.hidden = false;
   el.drawer.setAttribute("aria-label", r.view === "post" ? "Post" : "Design");
-  const [head, body, after] = r.view === "post" ? postDrawer(r.platform, r.id) : designDrawer(r.slug);
+  const [head, body, after] = r.view === "post" ? postDrawer(r.platform, r.id, r.comment) : designDrawer(r.slug);
   el.drawer.replaceChildren(head, body);
   if (!force) el.drawer.querySelector(".close")?.focus();
   after?.();
@@ -806,7 +812,7 @@ function hideDrawer() {
   hideTip();
 }
 function closeDrawer() {
-  go({ view: "content" });
+  go(under(R));
 }
 
 // ---- calendar ------------------------------------------------------------------
@@ -914,7 +920,8 @@ function slotPill(sl, e) {
 function calendarView(root) {
   const today = new Date(now());
   const todayIso = isoDate(today);
-  const anchor = R.date ? parseDay(R.date) : today;
+  const { date } = under(R);
+  const anchor = date ? parseDay(date) : today;
   const start = monday(anchor);
   const end5 = addDays(start, 35);
   const last = addDays(start, 126);
@@ -939,7 +946,7 @@ function calendarView(root) {
         "div",
         { class: "seg", role: "group", "aria-label": "Move" },
         h("button", { type: "button", onclick: () => shift(-35), "aria-label": "Five weeks earlier" }, icon(ICONS.left)),
-        h("button", { type: "button", onclick: () => go({ view: "calendar" }), "aria-pressed": String(!R.date || isoDate(monday(today)) === isoDate(start)) }, "This week"),
+        h("button", { type: "button", onclick: () => go({ view: "calendar" }), "aria-pressed": String(!date || isoDate(monday(today)) === isoDate(start)) }, "This week"),
         h("button", { type: "button", onclick: () => shift(35), "aria-label": "Five weeks later" }, icon(ICONS.right)),
       ),
       segButtons(
@@ -1116,7 +1123,7 @@ function receptionView(root) {
   root.append(holder);
   const my = token;
   api
-    .reception(R.days)
+    .reception(under(R).days)
     .then((r) => {
       if (my !== token) return;
       root.querySelector(".reception-note").textContent = `${historyNote(r)} Times in ${r.timezone}.`;
@@ -1366,7 +1373,7 @@ function drawInbox(root, v) {
           "div",
           {},
           h("div", { class: "t" }, M.post(w.platform, w.post_id) ? h("a", { href: href({ view: "post", platform: w.platform, id: w.post_id }) }, w.post || w.post_id) : w.post || w.post_id),
-          h("div", { class: "muted" }, platformTag(w.platform), ` · post ${w.post_id}`),
+          h("div", { class: "muted" }, platformTag(w.platform), ` · post ${w.post_id} `, threadLink(M, href, w.platform, w.post_id, w.comment_id)),
         ),
       ),
       h(
@@ -1480,7 +1487,7 @@ function drawInbox(root, v) {
             h(
               "tbody",
               {},
-              wt.events.map((e) => h("tr", {}, h("td", { class: "muted" }, e.at), h("td", {}, h("span", { class: `k ${kind(e.kind)}` }, e.kind)), h("td", { class: "detail" }, e.detail))),
+              wt.events.map((e) => h("tr", {}, h("td", { class: "muted" }, e.at), h("td", {}, h("span", { class: `k ${kind(e.kind)}` }, e.kind)), h("td", { class: "detail" }, e.detail, e.post_id ? [" ", threadLink(M, href, wt.platform, e.post_id, e.comment_id)] : null))),
             ),
           ),
         ),
@@ -1610,7 +1617,13 @@ function playlistsPage(root) {
   return playlistsView(box, M);
 }
 
-const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, inbox: inboxView };
+function peoplePage(root) {
+  const box = h("div", { class: "pl-wrap" });
+  root.append(box);
+  return peopleView(box, M);
+}
+
+const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, people: peoplePage, inbox: inboxView };
 
 /** A view may return what to call when it goes away. */
 let leaveView = null;
@@ -1623,7 +1636,7 @@ function drawView(keepScroll = false) {
   token++;
   leave();
   hideTip();
-  const base = tabOf(R);
+  const base = under(R).view;
   const keep = keepScroll ? el.view.scrollTop : 0;
   el.view.replaceChildren();
   el.view.dataset.view = base;
@@ -1705,8 +1718,9 @@ export function mount(root, ctx) {
           if (M === model) drawNav();
         }, () => {});
       }
-      const base = tabOf(route);
-      const key = base === "reception" ? `reception:${route.days}` : base === "calendar" ? `calendar:${route.date || ""}` : base;
+      const back = under(route);
+      const base = back.view;
+      const key = base === "reception" ? `reception:${back.days}` : base === "calendar" ? `calendar:${back.date || ""}` : base;
       drawNav();
       drawTop();
       if (changed || key !== shownKey) {

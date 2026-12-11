@@ -317,6 +317,7 @@ a.g-tile:hover .g-pill-flag, a.g-tile:focus-visible .g-pill-flag, .g-pill-flag.g
 .g-metric-note { font-size: 11px; color: var(--text-3); }
 .g-post-read { font-size: 12px; color: var(--text-3); }
 .g-post-charts { margin-top: 14px; }
+.g-post .cp-thread { margin-top: 20px; }
 .g-post-charts .cp-history { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 .g-post-charts .cp-card { border-radius: 12px; padding: 10px 12px 6px; }
 .g-post-charts .cp-card-head h3 { font-size: 12.5px; color: var(--text-2); }

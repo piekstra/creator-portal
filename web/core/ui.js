@@ -41,6 +41,15 @@ export function skinSwitch({ label = true } = {}) {
 const THEME_ICON = { system: ICONS.monitor, light: ICONS.sun, dark: ICONS.moon };
 const THEME_WORD = { system: "Theme: system", light: "Theme: light", dark: "Theme: dark" };
 
+/** Scroll a strip of views, one line on a phone, to the one being shown. */
+export function showCurrent(strip) {
+  const on = strip.querySelector('[aria-current="page"]');
+  if (!on || strip.scrollWidth <= strip.clientWidth) return;
+  const a = strip.getBoundingClientRect();
+  const b = on.getBoundingClientRect();
+  strip.scrollLeft += b.left - a.left - (a.width - b.width) / 2;
+}
+
 /** One button that steps through system, light and dark. */
 export function themeSwitch() {
   const b = h("button", { type: "button", class: "cp-theme" });

@@ -3,6 +3,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { core } from "./load.mjs";
 
+// What the modules touch as they load, for a page with no secret and no writes.
+globalThis.document = { querySelector: () => null, addEventListener() {} };
+globalThis.window = { addEventListener() {} };
+globalThis.addEventListener = () => {};
+
 const f = await core("format.js");
 const m = await core("model.js");
 const r = await core("router.js");
@@ -87,7 +92,9 @@ test("every address parses back to itself, and nonsense lands on Content", () =>
     { view: "calendar", date: null },
     { view: "reception", days: 7 },
     { view: "reception", days: 30 },
+    { view: "post", platform: "divoom", id: "900001", comment: "960001" },
     { view: "playlists" },
+    { view: "people" },
     { view: "inbox" },
   ]) {
     assert.deepEqual(r.parse(r.href(route)), route);
@@ -98,6 +105,10 @@ test("every address parses back to itself, and nonsense lands on Content", () =>
   assert.deepEqual(r.parse("#/post/divoom"), { view: "content" });
   assert.equal(r.parse(r.href({ view: "design", slug: "a/b c" })).slug, "a/b c");
   assert.equal(r.tabOf({ view: "post" }), "content");
+  const people = { view: "people" };
+  assert.equal(r.under(people), people);
+  assert.equal(r.under({ view: "post", platform: "divoom", id: "900001" }), people, "a post goes back to what opened it");
+  assert.equal(r.under({ view: "design", slug: "example-lake" }), people);
 });
 
 test("a line breaks at a missing hour and nothing is drawn across it", () => {
@@ -129,4 +140,23 @@ test("a page plays forwards, or forwards and back without repeating its ends", a
   assert.deepEqual(p.sequence(4, true), [0, 1, 2, 3, 2, 1]);
   assert.deepEqual(p.sequence(2, true), [0, 1]);
   assert.deepEqual(p.sequence(0, true), []);
+});
+
+test("opening a post runs its tool only when that cannot raise a sign-in unasked", async () => {
+  const { readsByItself } = await core("thread.js");
+  const post = (comments) => ({ counts: { comments } });
+  assert.equal(readsByItself("ok", post(3)), true);
+  assert.equal(readsByItself("stale", post(null)), true, "an unreported count may be comments");
+  assert.equal(readsByItself("ok", post(0)), false, "nothing to read");
+  assert.equal(readsByItself("ok", post(0), "960001"), true, "unless the address names one");
+  for (const state of ["held", "signin", "never", "failed"]) assert.equal(readsByItself(state, post(3), "960001"), false, state);
+});
+
+test("a person whose following is not known is in neither list", async () => {
+  const { FILTERS } = await core("people.js");
+  const who = (p) => FILTERS.filter((f) => f.on(p)).map((f) => f.id);
+  assert.deepEqual(who({ comments: null, follows_you: null, you_follow: null }), ["all"]);
+  assert.deepEqual(who({ comments: 0, follows_you: true, you_follow: null }), ["all", "followers"]);
+  assert.deepEqual(who({ comments: 2, follows_you: true, you_follow: false }), ["all", "commenters", "followers", "unreturned"]);
+  assert.deepEqual(who({ comments: 0, follows_you: false, you_follow: true }), ["all", "oneway"]);
 });

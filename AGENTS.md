@@ -21,8 +21,10 @@ why it is built this way; read it first.
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
 | `src/art.rs` | Finding a design's art through the configured path templates |
 | `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
+| `src/people.rs` | One post's comments and one platform's follower lists, read when asked and kept; everyone joined across them |
+| `src/kept.rs` | Copies kept as JSON files in the data directory: tagged with a schema, replaced whole |
 | `src/schedule.rs` | The launchd job |
-| `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares, the Playlists view and its player included), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
+| `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares, the Playlists and People views, the comment thread and the player included), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
 
 ## Rules that hold everywhere
 
@@ -53,9 +55,11 @@ why it is built this way; read it first.
   `--writes`. A new route goes behind the same `gate`. A route that changes
   anything is a `POST`. One that changes what a platform holds (a reply) or
   what a person decided (a link) also checks `writes`. One that only reads
-  again and keeps what it read (`/api/snapshot`, `/api/playlists/refresh`)
-  does not: a read-only portal can still be brought up to date, and only
-  when a person presses its button.
+  again and keeps what it read (`/api/snapshot`, `/api/playlists/refresh`,
+  `/api/people/refresh`, `/api/thread`) does not: a read-only portal can
+  still be brought up to date, and only when a person presses its button or
+  opens a post (`readsByItself` in `thread.js` says which posts may be read
+  on opening).
 - **The store migrates forward only.** Never edit a migration that has
   shipped; append the next one. `Store::open` copies the file before each
   migration and refuses a schema newer than it knows.
@@ -71,7 +75,8 @@ installed) and an offline smoke run.
   `tests/web/` tests the page's own logic with Node's test runner
   (`make web-test`), no packages.
   `tests/playlists.rs` drives `playlists` with stand-in Pixoo and plan
-  tools that log every call.
+  tools that log every call, and `tests/people.rs` does the same for
+  `comments` and `people`.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).

@@ -170,7 +170,8 @@ fn people_are_joined_across_posts_and_lists() {
     let c = e.person("Follower C");
     assert_eq!(
         (&c["follows_you"], &c["you_follow"], &c["comments"]),
-        (&json!(true), &json!(false), &json!(0))
+        (&json!(true), &json!(false), &Value::Null),
+        "one thread was cut short, so no comment of theirs is not known to be 0"
     );
     assert_eq!(
         e.person("Example Artist")["follows_you"],

@@ -22,6 +22,8 @@ Google.
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
+| A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
+| People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
 
 The page comes in three looks over the same data and the same addresses,
 switched from its header and remembered in the browser with your light or
@@ -29,8 +31,9 @@ dark choice: **Gallery**, where the animated art leads; **Console**, a dense
 workspace of sortable tables, sparklines and a command palette (⌘K); and
 **Panel**, each design in a device bezel with its numbers as read-outs.
 Every view has an address (`#/content`, `#/design/<slug>`,
-`#/post/<platform>/<id>`, `#/calendar/<date>`, `#/reception/<days>`,
-`#/playlists`, `#/inbox`), so a link from one look opens in another. The Inbox reads every
+`#/post/<platform>/<id>`, `#/post/<platform>/<id>/<comment>`,
+`#/calendar/<date>`, `#/reception/<days>`, `#/playlists`, `#/people`,
+`#/inbox`), so a link from one look opens in another. The Inbox reads every
 platform only when you open it and say so.
 
 A count a platform does not report shows as "—" and is stored as null,
@@ -139,6 +142,29 @@ seconds (a custom page's own time when it sets one) and fades through dark
 to the next; with reduced motion it shows stills and waits for you. With sound on (it starts muted), it plays the design's tune, or the
 playlist's soundtrack: `pixoo tune render` makes a WAV the first time one
 is asked for (offline, no sign-in) and keeps it in the data directory.
+
+## Comments and people
+
+Opening a post shows the copy of its comments last read, with that time,
+and reads them again with the platform's tool. A platform whose last
+snapshot did not come through (held for you, never read, a sign-in to
+renew, a failure) waits for the "Read the comments" button instead, and so
+does a post whose last count was 0.
+Each Inbox item and each comment in the watcher's log links to its place in
+its post's thread.
+
+People joins those copies by account: two names with one account id are one
+person. It asks no platform anything until you press a button:
+
+- **Read every post's comments** runs `comments list` once for each post
+  whose last count was not 0, newest first. It stops at the first sign-in
+  problem, so a dialog is not raised once for each post.
+- **Read the followers** runs `pixoo community followers` and `following`.
+  The other tools have no such command, so those columns show a dash.
+
+A dash is never a guess. Someone missing from a list that was cut short may
+still be on it, and someone with no comment found may have one on a post
+not read yet, so both show "—" and not "no" or 0.
 
 ## Replies, exactly once
 
@@ -252,6 +278,9 @@ any later ledger or calendar entry for the post outranks it.
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
 | `calendar [--from D] [--to D]` | The calendar view: every entry dated in the range or with a post planned or made in it, each post with its own day |
+| `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
+| `people` | The People view's document |
+| `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |

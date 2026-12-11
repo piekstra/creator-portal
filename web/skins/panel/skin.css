@@ -108,7 +108,7 @@ body { margin: 0; color: var(--text); min-height: 100vh; }
 .pn-btn.primary, .pn .cp-primary, .cp-dialog .cp-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .pn-icon-btn[hidden] { display: none; }
 .pn-icon-btn { width: 34px; height: 34px; justify-content: center; padding: 0; font-size: 12px; }
-.pn input[type="text"], .pn textarea, .cp-dialog input {
+.pn input[type="text"], .pn input[type="search"], .pn textarea, .cp-dialog input {
   border: 1px solid var(--axis); background: var(--raised); color: var(--text); border-radius: 10px; padding: 6px 10px;
 }
 .pn .cp-reply textarea { border-radius: 12px; }
@@ -312,6 +312,7 @@ svg.led .off { fill: var(--led-off); }
 .pn-row-text .cp-read { font-size: 12px; }
 .pn-link-row { display: flex; gap: 12px; align-items: center; margin-top: 20px; flex-wrap: wrap; }
 .pn-post-list { display: grid; gap: 18px; }
+.pn-thread { margin: 18px 0; }
 .pn-post-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 18px; align-items: start; }
 .pn-card { background: var(--surface); border: 1px solid var(--hair); border-radius: var(--cp-radius); padding: 18px 20px; box-shadow: var(--shadow-s); min-width: 0; }
 .pn-post-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
