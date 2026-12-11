@@ -421,3 +421,45 @@ fn tunes_render_once_for_this_page_only_and_playlists_read_no_account() {
         7001
     );
 }
+
+/// Connect as a browser does: one request, and the connection left open
+/// unless the answer says to close it.
+fn browse(port: u16, path: &str) -> std::io::Result<(String, Option<TcpStream>)> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port))?;
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    write!(tcp, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")?;
+    let mut raw = Vec::new();
+    let mut buf = [0; 4096];
+    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        match tcp.read(&mut buf)? {
+            0 => break,
+            n => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&raw).to_string();
+    let open = !head.contains("\r\nConnection: close\r\n");
+    Ok((head, open.then_some(tcp)))
+}
+
+#[test]
+fn no_connection_waits_behind_another() {
+    let portal = Portal::new();
+    let s = portal.serve(false);
+    let port = s.port;
+    for path in ["/", "/app.js", "/api/status", "/nowhere"] {
+        let (head, open) = browse(port, path).unwrap();
+        assert!(head.starts_with("HTTP/1.1 "), "{path}: {head}");
+        assert!(open.is_none(), "{path} leaves its connection open");
+    }
+    for _ in 0..20 {
+        let burst: Vec<_> = (0..12)
+            .map(|_| std::thread::spawn(move || browse(port, "/app.js")))
+            .collect();
+        // Connections still open stay so until the whole burst is answered.
+        let held: Vec<_> = burst.into_iter().map(|b| b.join().unwrap()).collect();
+        for answer in held {
+            let (head, _) = answer.expect("answered in time");
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        }
+    }
+}

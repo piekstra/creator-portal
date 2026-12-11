@@ -18,7 +18,7 @@
 //! text and like, and the send needs it.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,6 +139,31 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
+/// Answer, and have the client close the connection after it.
+///
+/// tiny_http gives each connection a thread for as long as it is open, and
+/// can leave a new one in line behind others that are all still open (its
+/// pool counts a thread as free until it has woken to take its work). A
+/// browser keeps its connections open, so a page could wait forever. A
+/// connection that carries one request is in nobody's way. tiny_http drops
+/// a `Connection` header put on the response, so it is put in here.
+fn send<R: Read>(req: Request, resp: Response<R>) {
+    let mut out = Vec::new();
+    let version = req.http_version().clone();
+    let head_only = *req.method() == Method::Head;
+    let printed = resp.raw_print(&mut out, version, req.headers(), head_only, None);
+    let Some(status_line) = out.windows(2).position(|w| w == b"\r\n") else {
+        return;
+    };
+    if printed.is_err() {
+        return; // dropping the request answers 500
+    }
+    let after = status_line + 2;
+    out.splice(after..after, *b"Connection: close\r\n");
+    let mut to = req.into_writer();
+    let _ = to.write_all(&out).and_then(|()| to.flush());
+}
+
 fn respond(req: Request, status: u16, content_type: &str, body: String) {
     let resp = Response::from_string(body)
         .with_status_code(status)
@@ -149,7 +174,7 @@ fn respond(req: Request, status: u16, content_type: &str, body: String) {
         .with_header(header("X-Frame-Options", "DENY"))
         .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
         .with_header(header("Cache-Control", "no-store"));
-    let _ = req.respond(resp);
+    send(req, resp);
 }
 
 /// An image from the owner's own art folders. It may be kept for a while:
@@ -169,7 +194,7 @@ fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
         .with_header(header("Referrer-Policy", "no-referrer"))
         .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
         .with_header(header("Cache-Control", "private, max-age=300"));
-    let _ = req.respond(resp);
+    send(req, resp);
 }
 
 fn json_reply(req: Request, status: u16, v: &Value) {
