@@ -5,7 +5,7 @@
 import { h, append, reducedMotion } from "../../core/dom.js";
 import { api, forget, artUrl, PHONE } from "../../core/api.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, compact, count, isNum, isStale, DASH, ago, when, hourLabel, cap, plural, now } from "../../core/format.js";
-import { sum, sums, oldest, latest, lineFor, followersFor, localDate, postKey, historyNote } from "../../core/model.js";
+import { sum, sums, oldest, newestTotal, latest, lineFor, followersFor, localDate, postKey, historyNote, partialHours, partialNote, calendarSlots, entryRoute } from "../../core/model.js";
 import { href, go, under, VIEWS, RANGES } from "../../core/router.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, showTip, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
@@ -25,6 +25,8 @@ const fill = (el, ...kids) => {
 
 // A calendar slot's state, in words and a tone.
 const SLOT = { out: ["Went out", "good"], planned: ["Planned", "neutral"], due: ["Due now", "warning"], missed: ["Not out", "serious"] };
+/** A slot's state in words, and whether the plan had it. */
+const stateWords = (x) => `${(SLOT[x.state] || [x.state])[0]}${x.e.unplanned ? ", not on the plan" : ""}`;
 const JOINED = { hand: "a link you made", ledger: "the publish ledger", calendar: "the calendar", suggestion: "a suggestion you confirmed" };
 const SERIES = "var(--series)";
 const DAY_MS = 864e5;
@@ -411,7 +413,7 @@ function viewContent(main, route, gen) {
   loadPlan().then((doc) => {
     if (gen !== seq || !doc) return;
     const t0 = today();
-    const up = doc.entries.filter((e) => e.date >= t0).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 16);
+    const up = doc.entries.filter((e) => e.date >= t0 && !e.unplanned).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 16);
     if (up.length) shelf(comingUp, { id: "pn-shelf-up", title: "Coming up", sub: `The next ${plural(up.length, "design")} on the calendar; a dark screen is a design not drawn yet`, cards: up.map(upcomingCard) });
   });
 
@@ -623,14 +625,9 @@ function drawSchedule(body, cal, start, end) {
     if (!day.has(k)) day.set(k, { entries: [], slots: Object.fromEntries(PLATFORMS.map((p) => [p, []])) });
     return day.get(k);
   };
-  for (const e of cal.entries) {
-    if (e.date >= start && e.date <= end) ensure(e.date).entries.push(e);
-    for (const sl of e.slots) {
-      if (!isLocal(sl.planned_local)) continue;
-      const k = sl.planned_local.slice(0, 10);
-      if (k >= start && k <= end && ensure(k).slots[sl.platform]) ensure(k).slots[sl.platform].push({ ...sl, e });
-    }
-  }
+  for (const e of cal.entries) if (!e.unplanned && e.date >= start && e.date <= end) ensure(e.date).entries.push(e);
+  for (const { e, sl, day: k, time } of calendarSlots(cal)) if (k >= start && k <= end && ensure(k).slots[sl.platform]) ensure(k).slots[sl.platform].push({ ...sl, e, time, at: time ? time12(`${k}T${time}`) : "" });
+  for (const v of day.values()) for (const list of Object.values(v.slots)) list.sort((a, b) => Number(M.artOf(b.e.design).length > 0) - Number(M.artOf(a.e.design).length > 0) || (a.time || "").localeCompare(b.time || ""));
   const cols = [];
   for (let k = start; k <= end; k = addDays(k, 1)) {
     const busy = day.has(k) || k === t0;
@@ -700,7 +697,7 @@ function drawSchedule(body, cal, start, end) {
       if (sl.length > 2) {
         const tally = {};
         for (const x of sl) tally[x.state] = (tally[x.state] || 0) + 1;
-        const rows = sl.slice(0, 14).map((x) => ({ label: `${x.e.title} · ${time12(x.planned_local)}`, value: (SLOT[x.state] || [x.state])[0] }));
+        const rows = sl.slice(0, 14).map((x) => ({ label: [x.e.title, x.at].filter(Boolean).join(" · "), value: stateWords(x) }));
         const box = h(
           "div",
           { class: "pn-slot-group", tabindex: "0", "aria-label": `${pname(pl)}, ${dayLabel(c.date)}: ${sl.length} slots` },
@@ -718,17 +715,17 @@ function drawSchedule(body, cal, start, end) {
           const [lab, tone] = SLOT[x.state] || [x.state, "neutral"];
           const slot = h(
             "a",
-            { class: `pn-slot st-${tone}`, href: x.post ? href({ view: "post", platform: x.post.platform, id: x.post.id }) : href({ view: "design", slug: x.e.design }) },
+            { class: `pn-slot st-${tone}`, href: x.post ? href({ view: "post", platform: x.post.platform, id: x.post.id }) : href(entryRoute(x.e)) },
             bezel({ slug: x.e.design, size: "xxs", offLabel: "" }),
-            h("span", { class: "pn-slot-text" }, h("span", { class: "pn-slot-time" }, time12(x.planned_local)), h("span", { class: "pn-slot-state" }, toneDot(tone), lab)),
+            h("span", { class: "pn-slot-text" }, h("span", { class: "pn-slot-time" }, x.at), h("span", { class: "pn-slot-state" }, toneDot(tone), lab)),
           );
           const rows = [
             { label: "Design", value: x.e.title || x.e.design },
-            { label: "State", value: lab },
+            { label: "State", value: stateWords(x) },
           ];
           if (x.post) rows.push({ label: `views, read ${ago(x.post.as_of)}`, value: count(x.post.counts.views) });
           if (isNum(x.off_by_minutes) && Math.abs(x.off_by_minutes) >= 5) rows.push({ label: x.off_by_minutes > 0 ? "late" : "early", value: `${Math.abs(x.off_by_minutes)} min` });
-          const tip = (at) => showTip(at, `${pname(pl)} · ${dayLabel(c.date)} ${time12(x.planned_local)}`, rows);
+          const tip = (at) => showTip(at, `${pname(pl)} · ${dayLabel(c.date)} ${x.at}`, rows);
           slot.addEventListener("pointermove", tip);
           slot.addEventListener("focus", () => tip(slot));
           slot.addEventListener("pointerleave", hideTip);
@@ -744,8 +741,8 @@ function drawSchedule(body, cal, start, end) {
   for (const [k, v] of [...day.entries()].sort((a, b) => a[0].localeCompare(b[0])))
     for (const pl of PLATFORMS)
       for (const x of v.slots[pl])
-        rows.push([`${dayLabel(k, { weekday: "short", month: "short", day: "numeric" })} ${time12(x.planned_local)}`, pname(pl), x.e.title || x.e.design, (SLOT[x.state] || [x.state])[0], x.post ? `${count(x.post.counts.views)} views, read ${ago(x.post.as_of)}` : DASH]);
-  const table = h("div", { class: "pn-card cp-table-scroll pn-text-table", hidden: true }, rows.length ? dataTable(["Planned", "Platform", "Design", "State", "Post"], rows) : empty("Nothing planned in these two weeks."));
+        rows.push([`${dayLabel(k, { weekday: "short", month: "short", day: "numeric" })} ${x.at}`, pname(pl), x.e.title || x.e.design, stateWords(x), x.post ? `${count(x.post.counts.views)} views, read ${ago(x.post.as_of)}` : DASH]);
+  const table = h("div", { class: "pn-card cp-table-scroll pn-text-table", hidden: true }, rows.length ? dataTable(["When", "Platform", "Design", "State", "Post"], rows) : empty("No post in these two weeks, planned or out."));
   const scroller = h("div", { class: "pn-sched-scroll" }, grid);
   const bSched = h("button", { type: "button", "aria-pressed": "true" }, "Schedule");
   const bTable = h("button", { type: "button", "aria-pressed": "false" }, "Table");
@@ -801,14 +798,12 @@ function viewReception(main, route, gen) {
 function drawReception(body, r) {
   const m = recMetric;
   const lineList = (r.platform_totals[m] || []).filter((l) => l.values.some(isNum));
-  let li = -1;
-  for (const l of lineList) l.values.forEach((v, i) => isNum(v) && i > li && (li = i));
-  const at = li >= 0 ? lineList.filter((l) => isNum(l.values[li])) : [];
-  const total = at.length ? at.reduce((a, l) => a + l.values[li], 0) : null;
+  const { total, at } = newestTotal(M.posts, m);
+  const counted = PLATFORMS.filter((pl) => M.posts.some((p) => p.platform === pl && isNum(p.counts?.[m])));
   const fol = PLATFORMS.map((pl) => followersFor(r, pl)).filter((l) => l && l.values.some(isNum));
   const folLatest = fol.map((l) => ({ l, last: latest(l.values) }));
   const folTotal = folLatest.length ? folLatest.reduce((a, x) => a + x.last.value, 0) : null;
-  const folHour = folLatest.length ? r.hours[Math.max(...folLatest.map((x) => x.last.index))] : null;
+  const folHour = folLatest.length ? r.hours[Math.min(...folLatest.map((x) => x.last.index))] : null;
   const reportingKeys = new Set([...fol.map((l) => l.key), ...lineList.map((l) => l.key)]);
 
   const hero = h(
@@ -823,8 +818,8 @@ function drawReception(body, r) {
         "p",
         { class: "pn-hero-note" },
         isNum(total)
-          ? [h("strong", {}, `At ${hourLabel(r.hours[li])}`), `, the newest stored hour · ${at.map((l) => pname(l.key)).join(", ")} only`, at.length < 6 ? `; the other ${6 - at.length} have no counts then` : ""]
-          : `No platform reports ${m} in these ${r.hours.length} hours.`,
+          ? ["Each post's newest reading, the oldest ", h("strong", {}, readAt(at)), ` · ${counted.length < PLATFORMS.length ? `${counted.map(pname).join(", ")} only` : "every platform"}`]
+          : `No platform reports ${m}.`,
       ),
     ),
     h(
@@ -862,8 +857,8 @@ function drawReception(body, r) {
   add(fc.table, fol.length ? linesTable(r.hours, fol.map((l) => ({ label: pname(l.key), values: l.values }))) : empty("No platform reports followers."));
 
   // Totals per platform over time: one axis.
-  const tc = chartCard(grid, { title: `Total ${m} per platform, each hour`, note: "The sum over each platform's stored posts. A shaded hour has no snapshot: the line breaks there rather than guess.", cls: "pn-wide" });
-  const series = lineList.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values }));
+  const tc = chartCard(grid, { title: `Total ${m} per platform, each hour`, note: ["The sum over each platform's stored posts. A shaded hour has no snapshot: the line breaks there rather than guess.", partialNote(r)].filter(Boolean).join(" "), cls: "pn-wide" });
+  const series = lineList.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values, partial: partialHours(r, l.key) }));
   if (series.length) lines(tc.body, { hours: r.hours, series, height: 260, ariaLabel: `Total ${m} per platform, hourly` });
   else add(tc.body, empty(`No platform reports ${m}.`));
   add(tc.table, series.length ? linesTable(r.hours, series) : empty(`No platform reports ${m}.`));

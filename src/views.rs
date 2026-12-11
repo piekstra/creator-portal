@@ -3,10 +3,11 @@
 //!
 //! Numbers carry their age: every count says when it was read (`as_of`), and
 //! a platform whose last snapshot failed says so beside its numbers. A
-//! series over time has a `null` at every hour with no stored snapshot, so a
+//! series over time has a `null` at every hour with no stored snapshot, and a
+//! platform's total also at an hour that read only some of its posts, so a
 //! chart breaks the line there instead of drawing across it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use pk_cli_core::CliError;
@@ -639,13 +640,58 @@ pub struct Reception {
     pub history_starts: Option<String>,
     pub timezone: String,
     pub hours: Vec<String>,
-    /// Per metric, one line per platform: the sum over its posts at each hour.
+    /// Per metric, one line per platform: the sum over its posts at each
+    /// hour that read every one of them.
     pub platform_totals: BTreeMap<String, Vec<Line>>,
+    /// Per platform, the hours that read only some of its posts: gaps in
+    /// its totals, since a sum over fewer posts reads as a fall.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub partial: BTreeMap<String, Vec<String>>,
     /// One line per platform: followers at each hour.
     pub followers: Vec<Line>,
     pub series: Vec<SeriesTotal>,
     pub posting_hour: Vec<HourBucket>,
     pub status: Vec<PlatformStatus>,
+}
+
+/// The hours a platform was known to have a post.
+struct Known {
+    /// The first hour that read it.
+    first: String,
+    /// The first hour after its last reading at which the portal listed every
+    /// post and did not find it. `None` while it may still be there.
+    gone: Option<String>,
+}
+
+impl Known {
+    fn at(&self, hour: &str) -> bool {
+        self.first.as_str() <= hour && self.gone.as_deref().is_none_or(|g| g > hour)
+    }
+}
+
+/// Every post with a reading, per platform. Only the portal's own list says
+/// a post is gone: a watcher's log may follow the newest posts alone, and so
+/// does a list as long as `limit`, which may have been cut there.
+fn posts_known(store: &Store, limit: u32) -> Result<HashMap<String, Vec<Known>>, CliError> {
+    let mut st = store
+        .conn
+        .prepare(
+            "SELECT s.platform, s.first,
+                    (SELECT MIN(r.hour) FROM runs r
+                     WHERE r.platform = s.platform AND r.hour > s.last AND r.state = 'ok' AND r.posts < ?1)
+             FROM (SELECT platform, MIN(hour) AS first, MAX(hour) AS last
+                   FROM counts GROUP BY platform, post_id) s",
+        )
+        .map_err(sql)?;
+    let mut rows = st.query(params![limit]).map_err(sql)?;
+    let mut out: HashMap<String, Vec<Known>> = HashMap::new();
+    while let Some(r) = rows.next().map_err(sql)? {
+        out.entry(r.get(0).map_err(sql)?).or_default().push(Known {
+            first: r.get(1).map_err(sql)?,
+            gone: r.get(2).map_err(sql)?,
+        });
+    }
+    Ok(out)
 }
 
 pub fn reception(
@@ -695,12 +741,14 @@ pub fn reception(
                 .collect(),
         );
     }
+    let known = posts_known(store, cfg.post_limit())?;
+    let mut partial: BTreeMap<String, Vec<String>> = BTreeMap::new();
     {
         let mut st = store
             .conn
             .prepare(
-                "SELECT platform, hour, SUM(views), SUM(likes), SUM(comments), SUM(shares), SUM(saves)
-                 FROM counts WHERE hour >= ?1 GROUP BY platform, hour",
+                "SELECT platform, hour, SUM(views), SUM(likes), SUM(comments), SUM(shares), SUM(saves), COUNT(*)
+                 FROM counts WHERE hour >= ?1 GROUP BY platform, hour ORDER BY hour",
             )
             .map_err(sql)?;
         let mut rows = st.query(params![since]).map_err(sql)?;
@@ -713,6 +761,14 @@ pub fn reception(
             ) else {
                 continue;
             };
+            let read: i64 = r.get(7).map_err(sql)?;
+            let all = known
+                .get(&platform)
+                .map_or(0, |posts| posts.iter().filter(|k| k.at(&hour)).count());
+            if (read as usize) < all {
+                partial.entry(platform).or_default().push(hour);
+                continue;
+            }
             for (mi, m) in METRICS.iter().enumerate() {
                 let v: Option<i64> = r.get(2 + mi).map_err(sql)?;
                 totals.get_mut(*m).unwrap()[pi].values[hi] = v.map(|x| x as u64);
@@ -801,6 +857,7 @@ pub fn reception(
         timezone: tz.iana_name().unwrap_or("local").to_string(),
         hours,
         platform_totals: totals,
+        partial,
         followers,
         series: series.into_values().collect(),
         posting_hour,
@@ -840,7 +897,9 @@ pub fn median(mut v: Vec<u64>) -> Option<f64> {
 #[derive(Debug, Clone, Serialize)]
 pub struct SlotView {
     pub platform: String,
-    pub planned_local: String,
+    /// Absent when nothing planned the post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_local: Option<String>,
     /// The local day this slot falls on (YYYY-MM-DD), which can be weeks
     /// from its entry's date: its planned day, or for a slot planned only as
     /// "posted before …", the day its post went out.
@@ -867,8 +926,12 @@ pub struct SlotView {
 #[derive(Debug, Clone, Serialize)]
 pub struct EntryView {
     pub date: String,
-    pub design: String,
+    /// Null for a post on no plan that no record joins to a design.
+    pub design: Option<String>,
     pub title: String,
+    /// Posts that went out on this day with no entry in the plan.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unplanned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -899,17 +962,81 @@ fn slot_day(planned_local: &str, post: Option<&PostRow>, tz: &TimeZone) -> Optio
     Some(at.to_zoned(tz.clone()).date().to_string())
 }
 
+/// The posts that went out between two days and are in no entry's slot
+/// (`placed`, by platform and id), one entry per design and day. A private
+/// post has not gone out.
+fn unplanned(
+    posts: &[PostRow],
+    placed: &HashSet<(String, String)>,
+    titles: &HashMap<String, String>,
+    rec: &Records,
+    in_range: impl Fn(&str) -> bool,
+) -> Vec<EntryView> {
+    let tz = rec.calendar.tz();
+    let mut entries: BTreeMap<(String, String), EntryView> = BTreeMap::new();
+    for p in posts {
+        if p.visibility.as_deref() == Some("private")
+            || placed.contains(&(p.platform.clone(), p.id.clone()))
+        {
+            continue;
+        }
+        let Some(day) = slot_day("", Some(p), &tz).filter(|d| in_range(d)) else {
+            continue;
+        };
+        let what = p
+            .design
+            .clone()
+            .unwrap_or_else(|| format!("{} {}", p.platform, p.id));
+        let entry = entries.entry((day.clone(), what)).or_insert_with(|| {
+            let title = match &p.design {
+                Some(d) => titles.get(d).or(Some(d)),
+                None => p.title.as_ref(),
+            };
+            EntryView {
+                date: day.clone(),
+                design: p.design.clone(),
+                title: title.unwrap_or(&p.id).clone(),
+                unplanned: true,
+                series: p.series.clone(),
+                series_title: p.series.as_deref().map(|s| rec.calendar.series_title(s)),
+                status: None,
+                slots: Vec::new(),
+            }
+        });
+        entry.slots.push(SlotView {
+            platform: p.platform.clone(),
+            planned_local: None,
+            day: Some(day),
+            planned_at: None,
+            caption: None,
+            state: "out",
+            post: Some(p.clone()),
+            off_by_minutes: None,
+            perhaps: None,
+        });
+    }
+    entries.into_values().collect()
+}
+
 pub fn calendar(
     store: &Store,
     rec: &Records,
     from: &str,
     to: &str,
 ) -> Result<CalendarView, CliError> {
-    let posts = posts(store, rec)?;
+    let content = content(store, rec)?;
+    let titles: HashMap<String, String> = content
+        .designs
+        .iter()
+        .map(|d| (d.slug.clone(), d.title.clone()))
+        .collect();
+    let mut posts: Vec<PostRow> = content.designs.into_iter().flat_map(|d| d.posts).collect();
+    posts.extend(content.unjoined);
     let now = Timestamp::now();
     let tz = rec.calendar.tz();
     let in_range = |d: &str| d >= from && d <= to;
     let mut entries = Vec::new();
+    let mut placed = HashSet::new();
     for e in &rec.calendar.entries {
         let slots: Vec<SlotView> = e
             .slots
@@ -958,7 +1085,7 @@ pub fn calendar(
                 };
                 SlotView {
                     platform: s.platform.clone(),
-                    planned_local: s.planned_local.clone(),
+                    planned_local: Some(s.planned_local.clone()),
                     day: slot_day(&s.planned_local, post.as_ref(), &tz),
                     planned_at: s.planned_at.clone(),
                     caption: s.caption.clone(),
@@ -969,20 +1096,26 @@ pub fn calendar(
                 }
             })
             .collect();
+        for p in slots.iter().flat_map(|s| s.post.iter().chain(&s.perhaps)) {
+            placed.insert((p.platform.clone(), p.id.clone()));
+        }
         // An entry belongs to a range when its date or any of its slots does.
         if !in_range(&e.date) && !slots.iter().any(|s| s.day.as_deref().is_some_and(in_range)) {
             continue;
         }
         entries.push(EntryView {
             date: e.date.clone(),
-            design: e.design.clone(),
+            design: Some(e.design.clone()),
             title: e.title.clone().unwrap_or_else(|| e.design.clone()),
+            unplanned: false,
             series: e.series.clone(),
             series_title: e.series.as_deref().map(|s| rec.calendar.series_title(s)),
             status: e.status.clone(),
             slots,
         });
     }
+    entries.extend(unplanned(&posts, &placed, &titles, rec, in_range));
+    entries.sort_by(|a, b| a.date.cmp(&b.date));
     Ok(CalendarView {
         timezone: rec.calendar.timezone.clone(),
         from: from.to_string(),
@@ -1014,6 +1147,7 @@ fn closest<'a>(posts: &[&'a PostRow], planned: Option<Timestamp>) -> Option<&'a 
 mod tests {
     use super::*;
     use crate::config::LedgerCfg;
+    use crate::store::RunRecord;
     use pk_cli_social::{platform, Post};
 
     fn fixture(name: &str) -> String {
@@ -1289,7 +1423,7 @@ mod tests {
         let lantern = v
             .entries
             .iter()
-            .find(|e| e.design == "example-lantern")
+            .find(|e| e.design.as_deref() == Some("example-lantern"))
             .unwrap();
         assert_eq!(lantern.slots[0].state, "planned");
         assert_eq!(divoom.day.as_deref(), Some("2026-11-20"));
@@ -1303,7 +1437,7 @@ mod tests {
         let harbour = jan
             .entries
             .iter()
-            .find(|e| e.design == "snowy-harbour")
+            .find(|e| e.design.as_deref() == Some("snowy-harbour"))
             .expect("an entry with a slot in the range");
         let yt = harbour
             .slots
@@ -1323,6 +1457,129 @@ mod tests {
             Some("2026-11-20"),
             "the day its post went out"
         );
+    }
+
+    #[test]
+    fn a_post_nothing_planned_is_on_the_day_it_went_out() {
+        let (_d, mut store, mut rec) = setup();
+        let mut post = |platform: &str, id: &str, at: &str| {
+            let mut p = Post::new(platform, id);
+            p.published_at = Some(at.into());
+            let (hour, read) = ("2026-12-12T07:00:00Z", "2026-12-12T07:07:00Z");
+            store.store_posts(&[p], hour, read).unwrap();
+        };
+        // 02:30Z on the 12th is still the 11th in New York.
+        post(platform::TIKTOK, "dummyVid001", "2026-12-12T02:30:00Z");
+        post(platform::DIVOOM, "900010", "2026-12-11T18:00:00Z");
+        rec.links = [("tiktok", "dummyVid001"), ("divoom", "900010")]
+            .map(|(p, id)| (p.to_string(), id.to_string(), "snowy-harbour".to_string()))
+            .to_vec();
+
+        let v = calendar(&store, &rec, "2026-12-01", "2026-12-31").unwrap();
+        let shown: Vec<_> = v
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.date.as_str(),
+                    e.title.as_str(),
+                    e.unplanned,
+                    e.slots.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("2026-12-10", "900009", true, 1),
+                ("2026-12-11", "Snowy Harbour", true, 2),
+                ("2026-12-21", "Example Lantern", false, 1),
+            ],
+            "by day; the private face is not out"
+        );
+        assert_eq!(v.entries[0].design, None);
+        let out = &v.entries[1].slots[0];
+        assert_eq!((out.state, &out.planned_local), ("out", &None));
+        assert_eq!(out.day.as_deref(), Some("2026-12-11"));
+
+        let nov = calendar(&store, &rec, "2026-11-01", "2026-11-30").unwrap();
+        assert_eq!(nov.entries.len(), 1);
+        assert!(!nov.entries[0].unplanned, "its planned post is in its slot");
+    }
+
+    #[test]
+    fn an_hour_that_missed_posts_is_a_gap_and_a_deleted_post_is_not_missed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::open(d.path()).unwrap();
+        let now = Timestamp::now();
+        let hour = |ago: i64| hour_of(now.checked_sub(ago.hours()).unwrap());
+        // `listed`: the portal's own list, not a watcher's log.
+        let read = |store: &mut Store, ago: i64, listed: bool, posts: &[(&str, u64)]| {
+            let at = hour(ago);
+            let read: Vec<Post> = posts
+                .iter()
+                .map(|(id, views)| {
+                    let mut p = Post::new(platform::DIVOOM, *id);
+                    p.counts.views = Some(*views);
+                    p
+                })
+                .collect();
+            store.store_posts(&read, &at, &at).unwrap();
+            let run = RunRecord {
+                platform: "divoom".into(),
+                hour: at.clone(),
+                started_at: at.clone(),
+                finished_at: at,
+                state: "ok".into(),
+                detail: None,
+                cli_version: None,
+                mode: None,
+                posts: listed.then_some(read.len() as i64),
+                scheduled: true,
+            };
+            store.record_run(&run).unwrap();
+        };
+        let views = |store: &Store, post_limit: Option<u32>| {
+            let rec = Records {
+                calendar: Calendar::default(),
+                ledger: vec![],
+                links: vec![],
+                suggested_links: vec![],
+                warnings: vec![],
+            };
+            let cfg = Config {
+                post_limit,
+                ..Default::default()
+            };
+            let r = reception(&cfg, store, &rec, 7).unwrap();
+            let mut lines = r.platform_totals["views"].iter();
+            let mut values = lines.find(|l| l.key == "divoom").unwrap().values.clone();
+            // An hour that turned over as the test ran is empty.
+            values.resize(6, None);
+            (values, r.partial.get("divoom").cloned().unwrap_or_default())
+        };
+
+        let (a, b, c) = ("900001", "900002", "900003");
+        read(&mut store, 5, false, &[(a, 100), (b, 50)]);
+        read(&mut store, 4, false, &[(b, 60)]); // the log let go of the older post
+        read(&mut store, 3, true, &[(a, 110), (b, 70), (c, 1)]);
+        read(&mut store, 2, false, &[(c, 2)]); // and again, with no list since
+        assert_eq!(
+            views(&store, None),
+            (
+                vec![Some(150), None, Some(181), None, None, None],
+                vec![hour(4), hour(2)]
+            )
+        );
+
+        // The list holds all but one: that post was deleted.
+        read(&mut store, 1, true, &[(b, 80), (c, 3)]);
+        read(&mut store, 0, false, &[(b, 90), (c, 4)]);
+        let whole = [Some(150), None, Some(181), None, Some(83), Some(94)];
+        assert_eq!(views(&store, None).0, whole);
+        // A list as long as the limit may have been cut there.
+        let cut = [Some(150), None, Some(181), None, None, None];
+        assert_eq!(views(&store, Some(2)).0, cut);
     }
 
     #[test]
