@@ -3,13 +3,13 @@
 // other people's words are only ever text.
 
 import { h, append, reducedMotion } from "../../core/dom.js";
-import { api, forget } from "../../core/api.js";
+import { api, forget, artUrl, PHONE } from "../../core/api.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, compact, count, isNum, isStale, DASH, ago, when, hourLabel, cap, plural, now } from "../../core/format.js";
 import { sum, sums, oldest, latest, lineFor, followersFor, localDate, postKey, historyNote } from "../../core/model.js";
 import { href, go, under, VIEWS, RANGES } from "../../core/router.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, showTip, hideTip } from "../../core/charts.js";
-import { artImg, artUrl } from "../../core/art.js";
-import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, WRITES } from "../../core/ui.js";
+import { artImg } from "../../core/art.js";
+import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY, WRITES } from "../../core/ui.js";
 import { led, logo } from "./led.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
@@ -430,7 +430,7 @@ function viewContent(main, route, gen) {
         "p",
         { class: "pn-shelf-note" },
         "Neither a ledger nor the calendar names these posts. A suggestion is a design whose title matches exactly; it joins only when you link it.",
-        WRITES ? null : " Read-only: start the portal with serve --writes to link.",
+        WRITES ? null : ` ${READ_ONLY}.`,
       ),
       h("div", { class: "pn-unjoined-grid", role: "list" }, shown.map(unjoinedCard)),
       un.length > shown.length ? h("button", { type: "button", class: "pn-btn pn-more", onclick: () => { showAllUnjoined = true; render(mainEl, current); } }, `Show all ${un.length}`) : null,
@@ -892,6 +892,10 @@ function drawReception(body, r) {
 // ---- inbox ----------------------------------------------------------------------------
 
 function viewInbox(main, route, gen) {
+  if (PHONE) {
+    add(main, viewHead("Inbox", "Unanswered comments on your posts"), h("section", { class: "pn-card" }, waitingCounts(M)));
+    return;
+  }
   if (api.inboxRead()) {
     api.inbox().then((doc) => gen === seq && drawInbox(main, doc, gen));
     return;
@@ -1120,7 +1124,7 @@ export function mount(root, ctx) {
       }
       current = route;
       modeEl.textContent = M.writes ? "Writes on" : "Read-only";
-      modeEl.title = M.writes ? "Replies and links can be sent from this page" : "Replies and links need serve --writes";
+      modeEl.title = M.writes ? "Replies and links can be sent from this page" : READ_ONLY;
       modeEl.classList.toggle("writes", M.writes);
       const tab = under(route).view;
       for (const t of tabsEls) {

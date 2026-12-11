@@ -111,6 +111,10 @@ pub struct Config {
     /// when asked at the screen) and design tunes (offline). Default `pixoo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixoo: Option<String>,
+    /// The folder on the owner's Google Drive the phone copy goes to
+    /// (`gdrive:<profile>/<folder id>`), used only by `publish`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_drive: Option<String>,
 }
 
 pub const DEFAULT_PORT: u16 = 8765;
@@ -118,7 +122,8 @@ pub const DEFAULT_POST_LIMIT: u32 = 200;
 
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
-                        port, post_limit, art, art_face, playlists, playlist_library, flow_tool, pixoo";
+                        port, post_limit, art, art_face, playlists, playlist_library, flow_tool, pixoo, \
+                        phone_drive";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -194,6 +199,12 @@ impl Config {
             "playlists" => self.playlists = text(value),
             "playlist_library" => self.playlist_library = text(value),
             "pixoo" => self.pixoo = text(value),
+            "phone_drive" => {
+                if !value.is_empty() {
+                    pk_cli_drive::google::DriveSpec::parse(value)?;
+                }
+                self.phone_drive = text(value);
+            }
             "flow_tool" => {
                 self.flow_tool = value
                     .split(',')

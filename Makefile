@@ -1,12 +1,12 @@
 BIN := creator-portal
 CARGO ?= cargo
 
-.PHONY: build release test web-test lint fmt fmt-check clean install deps smoke verify dev
+.PHONY: build release test web-test site lint fmt fmt-check clean install deps smoke verify dev
 
 # Every target that produces a binary signs it (cli-common's dev-sign.sh),
-# so its code identity stays stable between builds. creator-portal reads no
-# keychain item itself; the signature keeps it from looking like a new
-# program to macOS on every build.
+# so its code identity stays stable between builds: the Keychain's grant for
+# the phone copy's Google sign-in is to that identity, and macOS sees no new
+# program on every build.
 build: SIGN_TARGET = target/debug/$(BIN)
 build:
 	$(CARGO) build
@@ -24,6 +24,12 @@ test:
 # with Node's built-in test runner: no packages.
 web-test:
 	node --test tests/web/*.test.mjs
+
+# The phone page (site/), as Pages publishes it. Set GOOGLE_WEB_CLIENT_ID to
+# sign in from it.
+site:
+	rm -rf target/site
+	node site/build.mjs target/site
 
 lint:
 	$(CARGO) clippy --all-targets --locked -- -D warnings
@@ -69,6 +75,8 @@ smoke: build
 		test $$? -eq 6 || { echo "smoke: a reply that cannot ask did not exit 6"; exit 1; }
 	@for c in serve snapshot status designs posts history reception calendar inbox reply link release \
 		backup "schedule install" "schedule remove" "schedule status" "config show" "config path" \
+		publish "publish status" "publish schedule install" "publish schedule remove" \
+		"publish schedule status" "drive login" "drive status" "drive logout" "drive folder create" \
 		"config set" "ledger list" "ledger add" "ledger remove" completions info; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"

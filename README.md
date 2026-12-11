@@ -25,6 +25,9 @@ Google.
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
 | People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
 
+A read-only copy of Content, Calendar and Reception can be read on a phone
+(On your phone, below).
+
 The page comes in three looks over the same data and the same addresses,
 switched from its header and remembered in the browser with your light or
 dark choice: **Gallery**, where the animated art leads; **Console**, a dense
@@ -175,6 +178,87 @@ copy this version cannot use (a newer portal's, or a damaged file) is never
 written over: the next such reading to come through sets it aside under
 another name, and People says where.
 
+## On your phone
+
+A phone can read a copy of the portal from anywhere, and nothing on your
+computer is open to the network for it:
+
+- Once an hour, at minute 12, `creator-portal publish` puts the copy in one
+  file in your own Google Drive, in place of the last one.
+- <https://piekstra.github.io/creator-portal/> holds the portal's page and
+  no data. You sign in there with the same Google account, and the page
+  reads that file from your Drive.
+
+Each asks Google for one permission, `drive.file`: the files this app made
+and no others.
+
+| On the phone | On your computer only |
+|---|---|
+| Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers |
+| Each post's last seven days by the hour | Its history before that |
+| How many comments waited on each platform when the Inbox was last read, and when that was | The Inbox itself |
+| Each design's art at 64 by 64 pixels, when its file is a GIF | Playlists and tunes |
+| | Refresh, links and replies |
+
+The line at the top says when the copy was made, and stands out once that
+is more than three hours ago. Making it calls no platform tool: it reads
+the store and files on your computer. The hourly run raises no Keychain
+dialog; when it would need one it stops, and `creator-portal publish
+status` says so.
+
+### Setting it up
+
+Once, at the screen, signed in to the Google account whose Drive is to
+hold the copy. A fork uses its own Pages address in place of this one.
+
+1. **A project.** In the [Google Cloud console](https://console.cloud.google.com/projectcreate)
+   make a project named "Creator portal", and turn on the
+   [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com)
+   in it.
+2. **Its consent screen**, in the [Google Auth Platform](https://console.cloud.google.com/auth/overview):
+   - *Get started:* the app's name ("Creator portal"), your address, and
+     the audience **External**.
+   - *Branding:* the home page `https://piekstra.github.io/creator-portal/`,
+     the privacy policy `https://piekstra.github.io/creator-portal/privacy.html`
+     and the authorized domain `piekstra.github.io`. No logo: a logo must be
+     verified by Google.
+   - *Data access:* add the scope `https://www.googleapis.com/auth/drive.file`.
+   - *Audience:* **Publish app**, so that it is in production. While an app
+     is in testing, a sign-in ends after seven days.
+3. **Two clients**, in [Clients](https://console.cloud.google.com/auth/clients):
+   - Type **Desktop app**, named "Creator portal Mac". Download its JSON file.
+   - Type **Web application**, named "Creator portal phone", with the
+     JavaScript origin `https://piekstra.github.io` and the redirect URI
+     `https://piekstra.github.io/creator-portal/`, the last slash included.
+     Copy its client ID. Its secret is not used.
+4. **Your computer.**
+
+   ```sh
+   creator-portal drive login --client-file <the downloaded file>   # opens the browser
+   creator-portal drive folder create "Creator portal"              # prints gdrive:portal/<id>
+   creator-portal config set phone_drive gdrive:portal/<id>
+   creator-portal publish                                           # the first copy
+   creator-portal publish schedule install                          # then hourly
+   ```
+
+   The client is now in the portal's own vault: delete the downloaded file.
+5. **The page.** In the repository's settings, under Pages, set the source
+   to GitHub Actions. Then:
+
+   ```sh
+   gh variable set GOOGLE_WEB_CLIENT_ID --body <the web client's ID>
+   gh workflow run pages.yml
+   ```
+
+To end it: `creator-portal publish schedule remove`, `creator-portal drive
+logout`, and delete the folder from your Drive.
+
+Signing out on the phone forgets the sign-in there. It does not end it at
+Google, which would end your computer's as well. The page signs in by a
+plain redirect that returns a token good for an hour. Google supports that
+way for older apps and recommends its own script to new ones; this page
+runs no script but its own.
+
 ## Replies, exactly once
 
 Replies are off unless the portal was started with `serve --writes`.
@@ -256,6 +340,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
+| `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
 | `pixoo` | The Pixoo tool (default `pixoo`): `playlist list`/`show` for the account's lists, only with `playlists refresh --live`, and `tune render` for tunes, which needs no sign-in |
 | `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them and nothing else reads them |
 
@@ -300,6 +385,9 @@ any later ledger or calendar entry for the post outranks it.
 | `release <platform>` | Lift a hold |
 | `backup` | Copy the store now |
 | `schedule install \| remove \| status` | The hourly job |
+| `publish` | Make the phone copy and upload it to your Drive. `--out FILE` writes it there instead |
+| `publish status`, `publish schedule install \| remove \| status` | When it was last uploaded; its own hourly job |
+| `drive login \| status \| logout \| folder …` | The Google sign-in and folder the phone copy is uploaded with |
 | `config show \| path \| set`, `ledger list \| add \| remove` | Settings |
 | `info`, `completions <shell>` | Family conventions |
 
@@ -329,7 +417,11 @@ The other parts:
 
 - **tiny_http.** Already in the family through divoom-64-cli. A
   synchronous server with one thread per request suits one person on
-  localhost: no async runtime, nothing listening beyond 127.0.0.1.
+  localhost, and nothing listens beyond 127.0.0.1.
+- **pk-cli-drive**, the family's Google Drive crate, for the phone copy: the
+  sign-in, its vault, and an upload that is checked and retried. It is most
+  of the portal's dependencies (TLS, HTTP, the keychain). **gif** and
+  **flate2** make the copy small.
 - **SQLite through rusqlite, bundled.** One file in the data directory. WAL
   lets the page read while the hourly job writes. `VACUUM INTO` gives
   consistent copies for backups and before migrations.
@@ -349,6 +441,9 @@ The other parts:
   - one axis per chart, and small multiples for followers;
   - direct labels, a table view for every chart, and a hover layer;
   - gaps shown, never drawn across.
+- **The phone page is that same frontend.** `make site` copies `web/` and
+  lays `site/` over it: a sign-in page, and a `core/api.js` that answers
+  from the copy instead of the portal.
 
 ## Development
 

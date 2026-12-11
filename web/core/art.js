@@ -4,8 +4,7 @@
 // never a broken image.
 
 import { h, reducedMotion } from "./dom.js";
-
-export const artUrl = (slug, variant = "art") => `/art/${encodeURIComponent(variant)}/${encodeURIComponent(slug)}`;
+import { artUrl } from "./api.js";
 
 /** Draw the image's current (first) frame onto a canvas, for reduced motion. */
 function still(img) {

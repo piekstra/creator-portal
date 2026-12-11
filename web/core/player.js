@@ -8,7 +8,7 @@
 // nothing advances by itself.
 
 import { h, icon, ICONS, reducedMotion } from "./dom.js";
-import { artUrl } from "./art.js";
+import { artUrl, tuneUrl } from "./api.js";
 
 export const HOLD_S = 25;
 const FADE_MS = 700;
@@ -108,7 +108,7 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
     audio = null;
     audioId = want;
     if (!want) return;
-    audio = new Audio(`/tune/${encodeURIComponent(want)}`);
+    audio = new Audio(tuneUrl(want));
     audio.loop = true;
     audio.volume = 0.6;
     audio.play().catch(() => {

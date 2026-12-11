@@ -1,0 +1,40 @@
+/* The sign-in page, the privacy page, and the line above the portal. */
+:root { color-scheme: light dark; }
+#gate[hidden] { display: none; }
+#gate {
+  box-sizing: border-box; max-width: 36rem; margin: 0 auto; padding: 12vh 24px 48px;
+  font: 16px/1.55 system-ui, -apple-system, sans-serif; color: CanvasText;
+}
+#gate + #app:empty { min-height: 0; }
+#gate h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 16px; }
+#gate h2 { font-size: 1.1rem; margin: 28px 0 4px; }
+#gate p { margin: 0 0 14px; }
+#gate a { color: LinkText; }
+#gate button {
+  min-height: 48px; margin: 10px 0 14px; padding: 0 24px; border: 0; border-radius: 12px;
+  background: CanvasText; color: Canvas; font: inherit; font-weight: 600; cursor: pointer;
+}
+#gate button[hidden] { display: none; }
+#gate button:disabled { opacity: 0.45; cursor: default; }
+#gate :focus-visible, #phone-bar :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+#gate .ph-links { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 32px; font-size: 14px; }
+
+#gate .ph-icon { width: 64px; height: 64px; margin-bottom: 20px; }
+
+#phone-bar {
+  display: flex; align-items: center; gap: 4px; box-sizing: border-box; height: 40px;
+  padding: 0 max(8px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+  background: var(--surface, Canvas); color: var(--text-2, CanvasText); font: 13px/1.2 system-ui, -apple-system, sans-serif;
+  border-bottom: 1px solid var(--line, var(--border, color-mix(in srgb, CanvasText 15%, transparent)));
+}
+.ph-when { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-old { color: var(--warning-text, CanvasText); }
+#phone-bar button { height: 40px; padding: 0 10px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+/* Console fills the window exactly; leave the line its room. */
+#phone-bar ~ #app .cs-app, #phone-bar ~ #app .cs-app > .main { height: calc(100vh - 40px); }
+@media (max-width: 860px) { #phone-bar ~ #app .cs-app, #phone-bar ~ #app .cs-app > .main { height: auto; } }
+/* Gallery names only the view shown on a phone; with four views there is room for every name. */
+@media (max-width: 600px) {
+  #phone-bar ~ #app .g-nav a .g-nav-label { position: static; width: auto; height: auto; clip-path: none; }
+  #phone-bar ~ #app .g-nav a > svg { display: none; }
+}

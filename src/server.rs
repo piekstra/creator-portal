@@ -503,6 +503,8 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
         "/api/inbox" => {
             drop(store);
             let inbox = inbox::read(&cfg, &state.data, &[]);
+            // For the phone copy alone; the reading stands without it.
+            let _ = inbox::keep_seen(&state.data, &inbox);
             let store = Store::open(&state.data)?;
             json!({
                 "inbox": inbox,

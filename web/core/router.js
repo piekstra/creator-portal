@@ -9,8 +9,13 @@
 //   #/playlists                  each playlist and custom page, played as the panel plays it
 //   #/people                     who comments and who follows
 //   #/inbox                      unanswered comments (reads every platform)
+//
+// The phone's copy has no playlists and no people: those addresses open
+// Content there.
 
-export const VIEWS = ["content", "calendar", "reception", "playlists", "people", "inbox"];
+import { PHONE } from "./api.js";
+
+export const VIEWS = PHONE ? ["content", "calendar", "reception", "inbox"] : ["content", "calendar", "reception", "playlists", "people", "inbox"];
 export const RANGES = [7, 30, 90];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -28,6 +33,7 @@ export function parse(hash = location.hash) {
       }
     });
   const [view, a, b, c] = parts;
+  if (PHONE && (view === "playlists" || view === "people")) return { view: "content" };
   switch (view) {
     case "design":
       return a ? { view: "design", slug: a } : { view: "content" };

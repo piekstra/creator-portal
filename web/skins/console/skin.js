@@ -5,13 +5,13 @@
 // never markup; a count a platform does not report reads "—", never 0.
 
 import { h, icon, ICONS } from "../../core/dom.js";
-import { api, forget } from "../../core/api.js";
-import { href, go, under } from "../../core/router.js";
+import { api, forget, PHONE } from "../../core/api.js";
+import { href, go, under, VIEWS as SHOWN } from "../../core/router.js";
 import { PLATFORMS, METRICS, pname, pcolor, fmt, isNum, DASH, ago, when, hourLabel, isStale, cap, plural, now, isoDate, stateLabel } from "../../core/format.js";
 import { sum, sums, oldest, latest, historyNote } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
-import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog } from "../../core/ui.js";
+import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
 import { threadSection, threadLink } from "../../core/thread.js";
@@ -28,7 +28,7 @@ const VIEWS = [
   ["playlists", "Playlists", ICONS.list],
   ["people", "People", ICONS.users],
   ["inbox", "Inbox", ICONS.inbox],
-];
+].filter(([id]) => SHOWN.includes(id));
 
 // What the person chose, kept across renders and across skin switches.
 const st = {
@@ -182,7 +182,7 @@ function drawTop() {
   }
   el.mode.className = `pill ${M.writes ? "writes" : "readonly"}`;
   el.mode.textContent = M.writes ? "Writes on" : "Read-only";
-  el.mode.title = M.writes ? "Replies and links can be made from this page" : "Start with `creator-portal serve --writes` to reply and link";
+  el.mode.title = M.writes ? "Replies and links can be made from this page" : READ_ONLY;
   el.asof.replaceChildren(readAt(newestSnapshot(), { prefix: "Snapshot " }));
 }
 
@@ -345,7 +345,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
               type: "button",
               class: "btn small",
               disabled: !M.writes || undefined,
-              title: M.writes ? `Link ${p.title || p.id} to a design` : "Linking needs `creator-portal serve --writes`",
+              title: M.writes ? `Link ${p.title || p.id} to a design` : READ_ONLY,
               onclick: (e) => {
                 e.stopPropagation();
                 openLink(p);
@@ -904,7 +904,7 @@ function slotPill(sl, e) {
           type: "button",
           class: "btn small",
           disabled: !M.writes || undefined,
-          title: M.writes ? "Link that post to this design" : "Needs `creator-portal serve --writes`",
+          title: M.writes ? "Link that post to this design" : READ_ONLY,
           onclick: (ev) => {
             ev.stopPropagation();
             confirmPerhaps(sl, e);
@@ -1258,6 +1258,10 @@ function drawReception(root, r, mt) {
 // ---- inbox ---------------------------------------------------------------------
 
 function inboxView(root) {
+  if (PHONE) {
+    root.append(h("section", { class: "gate" }, h("h2", {}, "Waiting for an answer"), waitingCounts(M)));
+    return;
+  }
   if (!api.inboxRead()) {
     root.append(
       h(

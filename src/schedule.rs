@@ -1,7 +1,9 @@
-//! The hourly snapshot as a launchd job in the user's own session: at minute
-//! 7 of every hour, `creator-portal snapshot --scheduled`. launchd runs a
-//! missed hour once when the Mac wakes; a snapshot is idempotent per hour,
-//! so a late or doubled run stores nothing twice.
+//! The portal's hourly launchd jobs, in the user's own session: at minute 7
+//! `creator-portal snapshot --scheduled`, and at minute 12, once that hour
+//! is stored, `creator-portal publish --scheduled` (the phone copy; a job of
+//! its own, installed apart). launchd runs a missed hour once when the Mac
+//! wakes; a snapshot is idempotent per hour, so a late or doubled run stores
+//! nothing twice.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,8 +13,25 @@ use serde::Serialize;
 
 use crate::paths;
 
-pub const LABEL: &str = "com.piekstra.creator-portal.snapshot";
-pub const MINUTE: u8 = 7;
+/// One hourly job.
+pub struct Job {
+    pub label: &'static str,
+    pub minute: u8,
+    /// The portal's command, run with `--scheduled --json`.
+    command: &'static str,
+}
+
+pub const SNAPSHOT: Job = Job {
+    label: "com.piekstra.creator-portal.snapshot",
+    minute: 7,
+    command: "snapshot",
+};
+
+pub const PUBLISH: Job = Job {
+    label: "com.piekstra.creator-portal.publish",
+    minute: 12,
+    command: "publish",
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScheduleStatus {
@@ -27,10 +46,10 @@ pub struct ScheduleStatus {
     pub last_exit: Option<String>,
 }
 
-fn plist_path() -> Result<PathBuf, CliError> {
+fn plist_path(job: &Job) -> Result<PathBuf, CliError> {
     Ok(paths::home()?
         .join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist")))
+        .join(format!("{}.plist", job.label)))
 }
 
 fn domain() -> String {
@@ -55,10 +74,16 @@ fn xml(s: &str) -> String {
 
 /// The job's plist: the binary, a `PATH` that finds the family's CLIs, and
 /// a log in the data directory.
-pub fn plist(program: &Path, path_env: &str, log: &Path, config: Option<&str>) -> String {
+pub fn plist(
+    job: &Job,
+    program: &Path,
+    path_env: &str,
+    log: &Path,
+    config: Option<&str>,
+) -> String {
     let mut args = vec![
         program.display().to_string(),
-        "snapshot".into(),
+        job.command.into(),
         "--scheduled".into(),
         "--json".into(),
     ];
@@ -76,14 +101,14 @@ pub fn plist(program: &Path, path_env: &str, log: &Path, config: Option<&str>) -
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{LABEL}</string>
+  <string>{label}</string>
   <key>ProgramArguments</key>
   <array>{args}
   </array>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Minute</key>
-    <integer>{MINUTE}</integer>
+    <integer>{minute}</integer>
   </dict>
   <key>EnvironmentVariables</key>
   <dict>
@@ -103,6 +128,8 @@ pub fn plist(program: &Path, path_env: &str, log: &Path, config: Option<&str>) -
 </dict>
 </plist>
 "#,
+        label = job.label,
+        minute = job.minute,
         path = xml(path_env),
         log = xml(&log.display().to_string()),
     )
@@ -126,27 +153,28 @@ fn path_env() -> Result<String, CliError> {
     ))
 }
 
-pub fn install(config: Option<&str>) -> Result<ScheduleStatus, CliError> {
+pub fn install(job: &Job, config: Option<&str>) -> Result<ScheduleStatus, CliError> {
     if !cfg!(target_os = "macos") {
-        return Err(CliError::Usage("the schedule is a launchd job: macOS only. Use cron to run `creator-portal snapshot --scheduled` hourly".into()));
+        return Err(CliError::Usage(format!("the schedule is a launchd job: macOS only. Use cron to run `creator-portal {} --scheduled` hourly", job.command)));
     }
     let data = paths::ensure_data_dir()?;
     let logs = paths::logs(&data);
     paths::ensure_private_dir(&logs)?;
-    let plist_file = plist_path()?;
+    let plist_file = plist_path(job)?;
     if let Some(dir) = plist_file.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| CliError::Other(format!("cannot create {}: {e}", dir.display())))?;
     }
     let body = plist(
+        job,
         &program()?,
         &path_env()?,
-        &logs.join("snapshot.log"),
+        &logs.join(format!("{}.log", job.command)),
         config,
     );
     std::fs::write(&plist_file, body)
         .map_err(|e| CliError::Other(format!("cannot write {}: {e}", plist_file.display())))?;
-    let target = format!("{}/{LABEL}", domain());
+    let target = format!("{}/{}", domain(), job.label);
     let _ = Command::new("launchctl")
         .args(["bootout", &target])
         .output();
@@ -160,15 +188,15 @@ pub fn install(config: Option<&str>) -> Result<ScheduleStatus, CliError> {
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    status()
+    status(job)
 }
 
-pub fn remove() -> Result<ScheduleStatus, CliError> {
-    let target = format!("{}/{LABEL}", domain());
+pub fn remove(job: &Job) -> Result<ScheduleStatus, CliError> {
+    let target = format!("{}/{}", domain(), job.label);
     let _ = Command::new("launchctl")
         .args(["bootout", &target])
         .output();
-    let plist_file = plist_path()?;
+    let plist_file = plist_path(job)?;
     match std::fs::remove_file(&plist_file) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -179,11 +207,11 @@ pub fn remove() -> Result<ScheduleStatus, CliError> {
             )))
         }
     }
-    status()
+    status(job)
 }
 
-pub fn status() -> Result<ScheduleStatus, CliError> {
-    let plist_file = plist_path()?;
+pub fn status(job: &Job) -> Result<ScheduleStatus, CliError> {
+    let plist_file = plist_path(job)?;
     let installed = plist_file.is_file();
     let program = std::fs::read_to_string(&plist_file).ok().and_then(|t| {
         let i = t.find("<array>")?;
@@ -193,7 +221,7 @@ pub fn status() -> Result<ScheduleStatus, CliError> {
         Some(rest[s..s + e].replace("&amp;", "&"))
     });
     let printed = Command::new("launchctl")
-        .args(["print", &format!("{}/{LABEL}", domain())])
+        .args(["print", &format!("{}/{}", domain(), job.label)])
         .output()
         .ok();
     let loaded = printed.as_ref().is_some_and(|o| o.status.success());
@@ -204,12 +232,12 @@ pub fn status() -> Result<ScheduleStatus, CliError> {
             .and_then(|l| l.split_once('=').map(|(_, v)| v.trim().to_string()))
     });
     Ok(ScheduleStatus {
-        label: LABEL.into(),
+        label: job.label.into(),
         plist: plist_file.display().to_string(),
         installed,
         loaded,
         program,
-        minute: MINUTE,
+        minute: job.minute,
         last_exit,
     })
 }
@@ -221,6 +249,7 @@ mod tests {
     #[test]
     fn the_plist_runs_a_scheduled_snapshot_hourly_with_a_path_to_the_clis() {
         let p = plist(
+            &SNAPSHOT,
             Path::new("/u/.cargo/bin/creator-portal"),
             "/u/.cargo/bin:/usr/bin",
             Path::new("/d/logs/snapshot.log"),
@@ -234,5 +263,20 @@ mod tests {
             "values are escaped"
         );
         assert!(!p.contains("<key>Hour</key>"));
+    }
+
+    #[test]
+    fn the_phone_copy_is_a_job_of_its_own_after_the_snapshot() {
+        let p = plist(
+            &PUBLISH,
+            Path::new("/u/.cargo/bin/creator-portal"),
+            "/usr/bin",
+            Path::new("/d/logs/publish.log"),
+            None,
+        );
+        assert!(p.contains("<string>publish</string>\n    <string>--scheduled</string>"));
+        assert!(p.contains("<string>com.piekstra.creator-portal.publish</string>"));
+        assert!(!p.contains("snapshot"));
+        const { assert!(PUBLISH.minute > SNAPSHOT.minute) };
     }
 }

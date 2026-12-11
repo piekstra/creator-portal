@@ -1,0 +1,212 @@
+//! The copy of the portal a phone reads: one read-only document holding what
+//! Content, Calendar and Reception show, with each number's reading time,
+//! the design art at 64 by 64, and how many comments waited when the Inbox
+//! was last read. It holds no comment, no commenter and no follower: those
+//! stay on this computer. Making it calls no platform tool.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+use base64::Engine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use jiff::ToSpan;
+use pk_cli_core::CliError;
+use serde_json::{json, Map, Value};
+
+use crate::art::{self, Variant};
+use crate::config::Config;
+use crate::inbox;
+use crate::store::{self, Store};
+use crate::thumb;
+use crate::views;
+
+pub const SCHEMA: &str = "creator-portal-phone/v1";
+/// A post's hourly history reaches back this far in the copy.
+const HISTORY_DAYS: i64 = 7;
+/// Art moves in the copy until this many bytes of it do, for the designs
+/// posted last first; the rest are stills.
+const MOVING_BYTES: usize = 1024 * 1024;
+/// A drawing whose moving copy is larger than this is a still.
+const MOVING_EACH: usize = 96 * 1024;
+
+fn value(v: impl serde::Serialize) -> Result<Value, CliError> {
+    serde_json::to_value(v).map_err(|e| CliError::Other(e.to_string()))
+}
+
+/// The document, from the store and files on this computer only.
+pub fn document(cfg: &Config, store: &Store, data: &Path) -> Result<Value, CliError> {
+    let rec = views::records(cfg, store)?;
+    let content = views::content(store, &rec)?;
+
+    // A platform's state and when it was read. Not why it is not read:
+    // that may quote a tool, and it is for the screen it can be fixed at.
+    let status: Vec<Value> = views::status(cfg, store)?
+        .into_iter()
+        .map(|p| json!({"platform": p.platform, "state": p.state, "last_ok": p.last_ok, "last_try": p.last_try}))
+        .collect();
+
+    let mut reception = Map::new();
+    for days in [7, 30, 90] {
+        let mut v = value(views::reception(cfg, store, &rec, days)?)?;
+        v["status"] = json!(status);
+        reception.insert(days.to_string(), v);
+    }
+    let mut sparks = Map::new();
+    for days in [7, 30] {
+        sparks.insert(days.to_string(), value(views::sparks(store, days)?)?);
+    }
+
+    let since = jiff::Timestamp::now()
+        .checked_sub((HISTORY_DAYS * 24).hours())
+        .map(store::hour_of)
+        .map_err(|e| CliError::Other(e.to_string()))?;
+    let mut history = Map::new();
+    let joined = content.designs.iter().flat_map(|d| &d.posts);
+    for p in joined.chain(&content.unjoined) {
+        let all = views::history(store, &p.platform, &p.id)?;
+        let points: Vec<_> = all.iter().filter(|x| x.hour >= since).collect();
+        let cut = points.len() < all.len();
+        history.insert(
+            format!("{}:{}", p.platform, p.id),
+            json!({"points": points, "cut": cut}),
+        );
+    }
+
+    Ok(json!({
+        "schema": SCHEMA,
+        "made_at": store::now(),
+        "status": {"writes": false, "platforms": status},
+        "content": unwarned(value(&content)?),
+        "calendar": unwarned(value(views::calendar(store, &rec, "0000-01-01", "9999-12-31")?)?),
+        "reception": reception,
+        "sparks": sparks,
+        "history": history,
+        "history_days": HISTORY_DAYS,
+        "inbox": inbox::seen(data),
+        "art": drawings(cfg, &content),
+    }))
+}
+
+/// Without its warnings: they name this computer's files.
+fn unwarned(mut v: Value) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        m.shift_remove("warnings");
+    }
+    v
+}
+
+/// Each design's art as `data:` addresses, by variant.
+fn drawings(
+    cfg: &Config,
+    content: &views::Content,
+) -> BTreeMap<String, BTreeMap<&'static str, String>> {
+    let newest = |d: &views::Design| d.posts.iter().filter_map(|p| p.published_at.clone()).max();
+    let mut designs: Vec<&views::Design> = content.designs.iter().collect();
+    designs.sort_by_key(|d| std::cmp::Reverse(newest(d)));
+    let mut left = MOVING_BYTES;
+    let mut out = BTreeMap::new();
+    for d in designs {
+        let posted = !d.posts.is_empty();
+        let mut have = BTreeMap::new();
+        for v in [Variant::Art, Variant::Face] {
+            let Some(gif) = drawing(cfg, &d.slug, v, posted, &mut left) else {
+                continue;
+            };
+            let data = base64::engine::general_purpose::STANDARD.encode(gif);
+            have.insert(v.name(), format!("data:image/gif;base64,{data}"));
+        }
+        if !have.is_empty() {
+            out.insert(d.slug.clone(), have);
+        }
+    }
+    out
+}
+
+/// One drawing, moving while there is room for it.
+fn drawing(
+    cfg: &Config,
+    slug: &str,
+    v: Variant,
+    posted: bool,
+    left: &mut usize,
+) -> Option<Vec<u8>> {
+    let (path, _) = art::find(cfg, slug, v)?;
+    let bytes = std::fs::read(path).ok()?;
+    if posted {
+        if let Ok(moving) = thumb::small(&bytes, usize::MAX) {
+            if moving.len() <= MOVING_EACH.min(*left) {
+                *left -= moving.len();
+                return Some(moving);
+            }
+        }
+    }
+    thumb::small(&bytes, 1).ok()
+}
+
+/// The document as it is uploaded: gzipped JSON.
+pub fn packed(doc: &Value) -> Result<Vec<u8>, CliError> {
+    let bytes = serde_json::to_vec(doc).map_err(|e| CliError::Other(e.to_string()))?;
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&bytes)
+        .and_then(|()| gz.finish())
+        .map_err(|e| CliError::Other(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn the_copy_carries_a_design_s_art_small_and_says_what_it_is_made_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let calendar = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/calendar.yaml");
+        std::fs::copy(calendar, dir.path().join("calendar.yaml")).unwrap();
+        std::fs::write(
+            dir.path().join("example-lantern.gif"),
+            thumb::tests::drawing(64, 8),
+        )
+        .unwrap();
+        let cfg = Config {
+            plan_dir: Some(dir.path().display().to_string()),
+            art: vec![dir.path().join("{slug}.gif").display().to_string()],
+            ..Config::default()
+        };
+        let store = Store::open(&dir.path().join("data")).unwrap();
+        let doc = document(&cfg, &store, &dir.path().join("data")).unwrap();
+        assert_eq!(doc["schema"], SCHEMA);
+        assert_eq!(doc["status"]["writes"], false);
+        assert!(
+            doc["status"].get("data_dir").is_none(),
+            "no path of this computer"
+        );
+        assert!(doc["inbox"].is_null(), "never read, so not 0");
+        let art = doc["art"]["example-lantern"]["art"].as_str().unwrap();
+        assert!(art.starts_with("data:image/gif;base64,R0lGOD"), "{art}");
+
+        // What is kept of other people stays out of it.
+        let data = dir.path().join("data");
+        let people = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/kept/people-v1.json"
+        );
+        std::fs::create_dir_all(data.join("people")).unwrap();
+        std::fs::copy(people, data.join("people/divoom.json")).unwrap();
+        let read = crate::inbox::tests::read_inbox("2026-12-10T12:00:00Z");
+        crate::inbox::keep_seen(&data, &read).unwrap();
+        let doc = document(&cfg, &store, &data).unwrap();
+        assert_eq!(doc["inbox"]["divoom"]["waiting"], 1);
+        let said = doc.to_string();
+        for theirs in ["Commenter", "Follower", "Lovely"] {
+            assert!(!said.contains(theirs), "{theirs}");
+        }
+
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&packed(&doc).unwrap()[..])
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), doc);
+    }
+}

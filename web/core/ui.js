@@ -3,12 +3,14 @@
 // stylesheet through its cp-* classes.
 
 import { h, icon, ICONS } from "./dom.js";
-import { api, WRITES, ApiError } from "./api.js";
+import { api, PHONE, WRITES, ApiError } from "./api.js";
 import { SKINS, skinId, setSkinId, THEMES, themeChoice, setTheme } from "./skin.js";
 import { METRICS, STATES, stateLabel, stateTone, pname, pcolor, count, isNum, asOf, isStale, when, cap, plural } from "./format.js";
 import { chartCard, lines, linesTable } from "./charts.js";
 
 export { WRITES };
+/** How to reply and link, on a page that does neither. */
+export const READ_ONLY = PHONE ? "Reply and link in the portal on your Mac" : "Start with `creator-portal serve --writes` to reply and link";
 
 // ---- switches ------------------------------------------------------------------
 
@@ -137,8 +139,9 @@ export function dialog({ title, body, actions = [], cls = "" }) {
 
 // ---- refresh -------------------------------------------------------------------
 
-/** Read every platform now and store this hour. reload() re-reads the page's documents. */
+/** Read every platform now and store this hour. reload() re-reads the page's documents. None on the phone. */
 export function refreshButton(reload, { label = "Refresh" } = {}) {
+  if (PHONE) return null;
   const b = h("button", { type: "button", class: "cp-refresh", title: "Read every platform now and store this hour" }, icon(ICONS.refresh), h("span", {}, label));
   b.addEventListener("click", () => {
     dialog({
@@ -192,7 +195,7 @@ async function reloadOrSay(reload) {
 
 // ---- links ---------------------------------------------------------------------
 
-const readOnlyNote = (what) => h("p", { class: "cp-muted cp-small" }, `Read-only: start the portal with \`serve --writes\` to ${what}.`);
+const readOnlyNote = (what) => h("p", { class: "cp-muted cp-small" }, PHONE ? `Read-only: use the portal on your Mac to ${what}.` : `Read-only: start the portal with \`serve --writes\` to ${what}.`);
 
 /**
  * Join an unjoined post to a design by hand. Offers the suggested design
@@ -234,7 +237,7 @@ export function linkForm(m, p, reload) {
  */
 export function linkAllButton(m, reload, { label } = {}) {
   const items = m.suggested.map((p) => ({ platform: p.platform, post_id: p.id, design: p.suggested }));
-  const b = h("button", { type: "button", class: "cp-primary cp-link-all", disabled: !items.length || !WRITES || undefined, title: WRITES ? undefined : "Read-only: start the portal with serve --writes" }, icon(ICONS.link), label || `Link ${plural(items.length, "suggestion")}`);
+  const b = h("button", { type: "button", class: "cp-primary cp-link-all", disabled: !items.length || !WRITES || undefined, title: WRITES ? undefined : READ_ONLY }, icon(ICONS.link), label || `Link ${plural(items.length, "suggestion")}`);
   b.addEventListener("click", () => {
     const rows = m.suggested.map((p) =>
       h("tr", {}, h("td", {}, platformTag(p.platform)), h("td", {}, p.title || p.id), h("td", {}, m.titleOf(p.suggested))),
@@ -351,6 +354,26 @@ export function replyComposer(c, { canReply }) {
   return box;
 }
 
+// ---- the phone's inbox -----------------------------------------------------------
+
+/** How many comments waited on each platform when the Inbox was last read on the Mac. */
+export function waitingCounts(m) {
+  const seen = api.waiting();
+  if (!seen) return h("p", { class: "cp-muted" }, "Not counted yet: the Inbox has not been read on your Mac. Open it there, and its counts are in the next copy.");
+  const listed = m.platforms.map((p) => p.platform).filter((p) => seen[p] || m.active.includes(p));
+  const row = (p) => {
+    const s = seen[p];
+    const n = s ? h("span", {}, num(s.waiting), s.more ? " or more" : "") : num(null);
+    return h("tr", {}, h("td", {}, platformTag(p)), h("td", { class: "num" }, n), h("td", {}, s ? readAt(s.read_at, { verb: "counted", ages: false }) : "not read yet"));
+  };
+  return h(
+    "div",
+    { class: "cp-waiting" },
+    h("div", { class: "cp-table-scroll" }, h("table", { class: "cp-data" }, h("thead", {}, h("tr", {}, h("th", {}, "Platform"), h("th", { class: "num" }, "Waiting"), h("th", {}, "When"))), h("tbody", {}, listed.map(row)))),
+    h("p", { class: "cp-muted cp-small" }, "Counted when the Inbox was last opened on your Mac. Read and answer them there."),
+  );
+}
+
 // ---- a post's history ------------------------------------------------------------
 
 /**
@@ -371,7 +394,7 @@ export async function historyCharts(parent, p, { compactAxis = false, height = 1
   const pts = doc.points || [];
   wrap.replaceChildren();
   if (!pts.length) {
-    wrap.append(h("p", { class: "cp-muted" }, "No stored hours yet: the next hourly snapshot starts this post's history."));
+    wrap.append(h("p", { class: "cp-muted" }, doc.cut ? `No stored hours in the last ${plural(doc.days, "day")}; the hours before are on your Mac.` : "No stored hours yet: the next hourly snapshot starts this post's history."));
     return;
   }
   const hours = pts.map((x) => x.hour);
@@ -380,6 +403,7 @@ export async function historyCharts(parent, p, { compactAxis = false, height = 1
     wrap.append(h("p", { class: "cp-muted" }, `${pname(p.platform)} reports none of this post's counts.`));
     return;
   }
+  if (doc.cut) wrap.append(h("p", { class: "cp-muted cp-small" }, `The last ${plural(doc.days, "day")}; the hours before are on your Mac.`));
   const missing = pts.filter((x) => !x.stored).length;
   for (const mt of metrics) {
     const values = pts.map((x) => (x.stored ? x[mt] : null));

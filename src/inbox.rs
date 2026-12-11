@@ -79,6 +79,47 @@ pub fn read(cfg: &Config, data: &std::path::Path, only: &[String]) -> Inbox {
     }
 }
 
+const SEEN_FILE: &str = "inbox-seen.json";
+const SEEN_SCHEMA: &str = "creator-portal-inbox-seen/v1";
+
+/// Keep how many comments waited on each platform read, and when: numbers
+/// only, for the phone copy. A platform not read keeps its last numbers.
+pub fn keep_seen(data: &std::path::Path, inbox: &Inbox) -> Result<(), pk_cli_core::CliError> {
+    let mut platforms = match seen(data) {
+        Some(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    for p in inbox.platforms.iter().filter(|p| p.state == "ok") {
+        let waiting = inbox
+            .unanswered
+            .iter()
+            .filter(|w| w.platform == p.platform)
+            .count();
+        platforms.insert(
+            p.platform.clone(),
+            serde_json::json!({
+                "read_at": inbox.read_at,
+                "waiting": waiting,
+                "more": p.truncated || !p.failed_posts.is_empty(),
+            }),
+        );
+    }
+    crate::paths::ensure_private_dir(data)?;
+    crate::kept::write(
+        &data.join(SEEN_FILE),
+        &serde_json::json!({"schema": SEEN_SCHEMA, "platforms": platforms}),
+    )
+}
+
+/// What `keep_seen` kept, by platform; `None` when the inbox was never read.
+pub fn seen(data: &std::path::Path) -> Option<serde_json::Value> {
+    let again = "read the inbox again";
+    crate::kept::read(&data.join(SEEN_FILE), "/schema", SEEN_SCHEMA, again)
+        .ok()
+        .flatten()
+        .map(|v| v["platforms"].clone())
+}
+
 fn failed(p: &PlatformCfg, problem: Problem) -> (PlatformState, Vec<Waiting>) {
     (
         PlatformState {
@@ -427,7 +468,7 @@ fn unknown(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use pk_cli_social::platform;
 
@@ -441,6 +482,62 @@ mod tests {
         );
         c.yours = yours;
         c
+    }
+
+    /// An inbox as read: one platform that answered with a comment waiting,
+    /// and one that did not answer.
+    pub fn read_inbox(read_at: &str) -> Inbox {
+        let state = |platform: &str, state: &str| PlatformState {
+            platform: platform.into(),
+            state: state.into(),
+            detail: None,
+            mode: None,
+            can_reply: true,
+            posts_checked: Some(3),
+            truncated: false,
+            failed_posts: Vec::new(),
+        };
+        let waiting = serde_json::json!({
+            "platform": "divoom",
+            "post_id": "900001",
+            "comment_id": "100000001",
+            "author": "Commenter A",
+            "author_id": "900071",
+            "text": "Lovely colours",
+        });
+        Inbox {
+            read_at: read_at.into(),
+            platforms: vec![state("divoom", "ok"), state("youtube", "signin")],
+            unanswered: vec![serde_json::from_value(waiting).unwrap()],
+        }
+    }
+
+    #[test]
+    fn what_the_inbox_held_is_kept_as_numbers_by_the_platforms_that_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(seen(dir.path()).is_none(), "never read, so not 0");
+        keep_seen(dir.path(), &read_inbox("2026-12-10T12:00:00Z")).unwrap();
+        let first = seen(dir.path()).unwrap();
+        assert_eq!(
+            first["divoom"],
+            serde_json::json!({"read_at": "2026-12-10T12:00:00Z", "waiting": 1, "more": false})
+        );
+        assert!(first.get("youtube").is_none(), "it did not answer");
+
+        let mut again = read_inbox("2026-12-10T13:00:00Z");
+        again.platforms[0].state = "failed".into();
+        again.platforms[1].state = "ok".into();
+        again.platforms[1].truncated = true;
+        keep_seen(dir.path(), &again).unwrap();
+        let second = seen(dir.path()).unwrap();
+        assert_eq!(
+            second["divoom"], first["divoom"],
+            "still the last reading, with its time"
+        );
+        assert_eq!(second["youtube"]["waiting"], 0);
+        assert_eq!(second["youtube"]["more"], true);
+        let kept = std::fs::read_to_string(dir.path().join(SEEN_FILE)).unwrap();
+        assert!(!kept.contains("Commenter") && !kept.contains("Lovely"));
     }
 
     #[test]
