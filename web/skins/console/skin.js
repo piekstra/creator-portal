@@ -7,11 +7,11 @@
 import { h, icon, ICONS } from "../../core/dom.js";
 import { api, forget, PHONE } from "../../core/api.js";
 import { href, go, under, VIEWS as SHOWN } from "../../core/router.js";
-import { PLATFORMS, METRICS, pname, pcolor, fmt, isNum, DASH, ago, when, hourLabel, isStale, cap, plural, now, isoDate, stateLabel } from "../../core/format.js";
-import { sum, sums, oldest, newestTotal, latest, historyNote, partialHours, partialNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
+import { PLATFORMS, METRICS, pname, pcolor, fmt, isNum, DASH, ago, when, hourLabel, isStale, cap, plural, now, isoDate, stateLabel, paceOf, paceOfAll } from "../../core/format.js";
+import { sum, sums, oldest, newestTotal, latest, historyNote, partialHours, partialNote, paceNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, hideTip } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
-import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog, waitingCounts, READ_ONLY } from "../../core/ui.js";
+import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, readOldest, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
 import { threadSection, threadLink } from "../../core/thread.js";
@@ -191,9 +191,9 @@ function drawTop() {
 function tiles(root) {
   const box = h("div", { class: "tiles" });
   root.append(box);
-  const tile = (label, value, iso, meta, note) => {
+  const tile = (label, value, iso, meta, note, every = 1) => {
     const t = h("div", { class: "tile" }, h("div", { class: "label" }, label));
-    if (isNum(value)) t.append(h("div", { class: "value" }, fmt.format(value)), h("div", { class: "meta" }, readAt(iso), meta ? h("span", {}, ` · ${meta}`) : null));
+    if (isNum(value)) t.append(h("div", { class: "value" }, fmt.format(value)), h("div", { class: "meta" }, readAt(iso, { every }), meta ? h("span", {}, ` · ${meta}`) : null));
     else t.append(h("div", { class: "value unreported" }, "Not reported"), h("div", { class: "meta" }, note || "No platform reports it: — everywhere, never 0."));
     const spark = h("div", { class: "tile-spark" });
     t.append(spark);
@@ -203,14 +203,14 @@ function tiles(root) {
   const sparks = {};
   for (const mt of ["views", "likes", "comments"]) {
     const rep = M.posts.filter((p) => isNum(p.counts?.[mt]));
-    sparks[mt] = tile(cap(mt), sum(M.posts, mt), oldest(rep), `${plural(rep.length, "post")}`);
+    sparks[mt] = tile(cap(mt), sum(M.posts, mt), oldest(rep), `${plural(rep.length, "post")}`, undefined, paceOfAll(rep));
   }
   const fTile = h("div", { class: "tile" }, h("div", { class: "label" }, "Followers"), h("div", { class: "value unreported" }, "Reading…"));
   box.append(fTile);
   const ss = sums(M.posts);
   if (isNum(ss.shares) || isNum(ss.saves)) {
     const rep = M.posts.filter((p) => isNum(p.counts?.shares) || isNum(p.counts?.saves));
-    tile("Shares · Saves", (ss.shares ?? 0) + (ss.saves ?? 0), oldest(rep), "shares and saves together");
+    tile("Shares · Saves", (ss.shares ?? 0) + (ss.saves ?? 0), oldest(rep), "shares and saves together", undefined, paceOfAll(rep));
   } else {
     tile("Shares · Saves", null, null, null, "No platform reports them yet: — in every table, never 0.");
   }
@@ -222,7 +222,7 @@ function tiles(root) {
       for (const mt of ["views", "likes", "comments"]) {
         const line = sumLine(r.platform_totals[mt]);
         if (line) {
-          sparks[mt].append(sparkline(line, { color: "var(--accent)", width: 200, height: 34, cls: "spark", wash: true }));
+          sparks[mt].append(sparkline(line, { color: "var(--accent)", width: 200, height: 34, cls: "spark", wash: true, every: paceOfAll(r.platform_totals[mt].map((l) => l.key)) }));
           sparks[mt].title = `Total ${mt} at each stored hour over ${st.range} days; breaks where any platform has no snapshot, or one that missed posts`;
         }
       }
@@ -231,8 +231,9 @@ function tiles(root) {
       fTile.replaceChildren(h("div", { class: "label" }, "Followers"));
       if (isNum(f.total)) {
         const who = r.followers.filter((l) => l.values.some(isNum)).map((l) => pname(l.key));
-        fTile.append(h("div", { class: "value" }, fmt.format(f.total)), h("div", { class: "meta" }, readAt(f.at), ` · ${who.join(", ")}`));
-        if (fl) fTile.append(h("div", { class: "tile-spark", title: "Followers at each stored hour" }, sparkline(fl, { color: "var(--accent)", width: 200, height: 34, cls: "spark", wash: true })));
+        const every = paceOfAll(r.followers.map((l) => l.key));
+        fTile.append(h("div", { class: "value" }, fmt.format(f.total)), h("div", { class: "meta" }, readAt(f.at, { every }), ` · ${who.join(", ")}`));
+        if (fl) fTile.append(h("div", { class: "tile-spark", title: "Followers at each stored hour" }, sparkline(fl, { color: "var(--accent)", width: 200, height: 34, cls: "spark", wash: true, every })));
       } else {
         fTile.append(h("div", { class: "value unreported" }, "Not reported"), h("div", { class: "meta" }, "No follower count stored yet."));
       }
@@ -300,7 +301,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
   const sel = R.view === "post" && R.platform === p.platform && R.id === p.id;
   const spark = h("td", { class: "spark-cell" });
   sparkCells.push([spark, p]);
-  const old = isStale(p.as_of);
+  const old = isStale(p.as_of, paceOf(p.platform));
   return h(
     "tr",
     {
@@ -334,7 +335,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
     h("td", { title: p.published_at || undefined }, p.published_at ? when(p.published_at) : h("span", { class: "muted" }, "not published")),
     ...METRICS.map((mt) => h("td", { class: "num" }, num(p.counts?.[mt]))),
     spark,
-    h("td", { class: ["asof-cell", old ? "stale" : ""], title: p.as_of ? `Read ${when(p.as_of)}${old ? ": older than 3 hours" : ""}` : "Never read" }, ago(p.as_of)),
+    h("td", { class: ["asof-cell", old ? "stale" : ""], title: p.as_of ? `Read ${when(p.as_of)}${old ? `: older than ${paceOf(p.platform) + 2} hours` : ""}` : "Never read" }, ago(p.as_of)),
     linkCol
       ? h(
           "td",
@@ -411,7 +412,7 @@ function groupRow(d, posts, redraw) {
     h("td", {}, first ? when(first) : ""),
     ...METRICS.map((mt) => h("td", { class: "num", title: "the sum of this design's posts" }, num(sum(posts, mt)))),
     h("td", {}),
-    h("td", { class: ["asof-cell", isStale(read) ? "stale" : ""], title: read ? `The oldest of its posts' readings: ${when(read)}` : undefined }, ago(read)),
+    h("td", { class: ["asof-cell", isStale(read, paceOfAll(posts)) ? "stale" : ""], title: read ? `The oldest of its posts' readings: ${when(read)}` : undefined }, ago(read)),
   );
   return tr;
 }
@@ -558,14 +559,14 @@ function contentView(root) {
       for (const p of list) body.append(postRow(p, { linkCol: st.tab === "unlinked", sparkCells }));
       shown = list.length;
     }
-    const staleN = posts.filter((p) => isStale(p.as_of)).length;
+    const staleN = posts.filter((p) => isStale(p.as_of, paceOf(p.platform))).length;
     holder.replaceChildren(
       h("div", { class: "table-scroll-x" }, h("table", { class: "grid" }, h("thead", {}, head), body)),
       h(
         "div",
         { class: "table-foot" },
         h("span", {}, `${plural(shown, "post")} shown`),
-        h("span", {}, `${plural(staleN, "post")} read more than 3 hours ago (marked) · — means the platform does not report it`),
+        h("span", {}, `${plural(staleN, "post")} read more than two hours past their platform's pace (marked) · — means the platform does not report it`),
       ),
     );
     if (!shown) holder.prepend(h("div", { class: "empty-row" }, "No post matches."));
@@ -577,7 +578,7 @@ function contentView(root) {
         for (const [td, p] of sparkCells) {
           const vals = sp.posts?.[`${p.platform}:${p.id}`]?.views || [];
           if (vals.some(isNum)) {
-            td.replaceChildren(sparkline(vals, { color: pcolor(p.platform) }));
+            td.replaceChildren(sparkline(vals, { color: pcolor(p.platform), every: paceOf(p.platform) }));
             td.title = `Views at each stored hour over ${st.range} days; breaks where no snapshot was stored`;
           } else {
             td.replaceChildren(h("span", { class: "dash", title: "No stored views in this range" }, DASH));
@@ -627,11 +628,11 @@ function artBlock(slug, want, { suggested = false } = {}) {
   return box;
 }
 
-function metricStrip(counts, iso, label = "Newest counts") {
+function metricStrip(counts, iso, label = "Newest counts", every = 1) {
   return h(
     "div",
     {},
-    h("div", { class: "section-title" }, label, h("span", { class: "right" }, readAt(iso))),
+    h("div", { class: "section-title" }, label, h("span", { class: "right" }, readAt(iso, { every }))),
     h(
       "div",
       { class: "metric-strip" },
@@ -682,7 +683,7 @@ function postDrawer(platform, id, comment) {
           h("dt", {}, "Joined by"),
           h("dd", {}, p.joined_by || h("span", { class: "muted" }, "nothing yet")),
           h("dt", {}, "Counts read"),
-          h("dd", {}, readAt(p.as_of)),
+          h("dd", {}, readAt(p.as_of, { every: paceOf(p.platform) })),
         ),
       ),
     ),
@@ -694,7 +695,7 @@ function postDrawer(platform, id, comment) {
           linkForm(M, p, () => CTX.reload()),
         )
       : null,
-    metricStrip(p.counts, p.as_of),
+    metricStrip(p.counts, p.as_of, undefined, paceOf(p.platform)),
     threadSection(M, p, { comment }),
     charts,
   );
@@ -735,7 +736,7 @@ function designDrawer(slug) {
                   h("td", { class: "title" }, h("a", { class: "row-link", href: href({ view: "post", platform: p.platform, id: p.id }) }, p.title || p.id), p.variant ? h("span", { class: "variant" }, p.variant === "face" ? "clock face" : p.variant) : null),
                   h("td", {}, platformTag(p.platform)),
                   ...["views", "likes", "comments"].map((mt) => h("td", { class: "num" }, num(p.counts?.[mt]))),
-                  h("td", { class: ["asof-cell", isStale(p.as_of) ? "stale" : ""], title: p.as_of ? when(p.as_of) : undefined }, ago(p.as_of)),
+                  h("td", { class: ["asof-cell", isStale(p.as_of, paceOf(p.platform)) ? "stale" : ""], title: p.as_of ? when(p.as_of) : undefined }, ago(p.as_of)),
                 );
               }),
             ),
@@ -780,7 +781,7 @@ function designDrawer(slug) {
         ),
       ),
     ),
-    posts.length ? metricStrip(sums(posts), oldest(posts), "Totals of its posts") : null,
+    posts.length ? metricStrip(sums(posts), oldest(posts), "Totals of its posts", paceOfAll(posts)) : null,
     postTable,
     posts.length ? h("div", { class: "section-title" }, "Hourly history", pick ? h("span", { class: "right" }, pick) : null) : null,
     charts,
@@ -1162,16 +1163,16 @@ function drawReception(root, r, mt) {
       { class: "tile" },
       h("div", { class: "label" }, `Total ${mt}`),
       isNum(tot.total) ? h("div", { class: "value" }, fmt.format(tot.total)) : h("div", { class: "value unreported" }, "Not reported"),
-      h("div", { class: "meta" }, isNum(tot.total) ? ["each post's newest, the oldest ", readAt(tot.at), ` · ${PLATFORMS.filter((p) => reporting.some((x) => x.platform === p)).map(pname).join(", ")}`] : `No platform reports ${mt}.`),
+      h("div", { class: "meta" }, isNum(tot.total) ? ["each post's newest, the oldest ", readAt(tot.at, { every: paceOfAll(reporting) }), ` · ${PLATFORMS.filter((p) => reporting.some((x) => x.platform === p)).map(pname).join(", ")}`] : `No platform reports ${mt}.`),
     ),
     h(
       "div",
       { class: "tile" },
       h("div", { class: "label" }, "Followers"),
       isNum(fl.total) ? h("div", { class: "value" }, fmt.format(fl.total)) : h("div", { class: "value unreported" }, DASH),
-      h("div", { class: "meta" }, isNum(fl.total) ? [readAt(fl.at), ` · ${fol.map((l) => pname(l.key)).join(", ")}`] : "No follower count stored."),
+      h("div", { class: "meta" }, isNum(fl.total) ? [readAt(fl.at, { every: paceOfAll(fol.map((l) => l.key)) }), ` · ${fol.map((l) => pname(l.key)).join(", ")}`] : "No follower count stored."),
     ),
-    h("div", { class: "tile" }, h("div", { class: "label" }, `Posts reporting ${mt}`), h("div", { class: "value" }, fmt.format(reporting.length)), h("div", { class: "meta" }, `of ${plural(M.posts.length, "stored post")} · `, readAt(oldest(reporting)))),
+    h("div", { class: "tile" }, h("div", { class: "label" }, `Posts reporting ${mt}`), h("div", { class: "value" }, fmt.format(reporting.length)), h("div", { class: "meta" }, `of ${plural(M.posts.length, "stored post")} · `, readOldest(reporting))),
     h("div", { class: "tile" }, h("div", { class: "label" }, "Platforms with counts"), h("div", { class: "value" }, `${withData.size} of ${status.length}`), h("div", { class: "meta" }, without.length ? `${without.length} not yet${nextStart(without.map((x) => x.platform)) ? `; posting starts ${startLabel(nextStart(without.map((x) => x.platform)))}` : ""}` : "every platform")),
     h("div", { class: "tile" }, h("div", { class: "label" }, "Stored hours"), h("div", { class: "value" }, `${fmt.format(r.hours.length - gaps)} of ${fmt.format(r.hours.length)}`), h("div", { class: "meta" }, `${plural(gaps, "hour")} with no snapshot, shown as gaps`)),
   );
@@ -1180,9 +1181,9 @@ function drawReception(root, r, mt) {
   const stack = h("div", { class: "stack" });
   root.append(stack);
   const heldNote = without.length ? ` No counts in this range from ${without.map((x) => pname(x.platform)).join(", ")}.` : "";
-  const t = chartCard(stack, { title: `Total ${mt} per platform, hourly`, note: `The sum over each platform's stored posts at each hour. Shaded hours have no snapshot; nothing is drawn across them.${partialNote(r) ? ` ${partialNote(r)}` : ""}${heldNote}` });
+  const t = chartCard(stack, { title: `Total ${mt} per platform, hourly`, note: `The sum over each platform's stored posts at each hour. Shaded hours have no snapshot; nothing is drawn across them.${partialNote(r) ? ` ${partialNote(r)}` : ""}${paceNote(ls.map((l) => l.key)) ? ` ${paceNote(ls.map((l) => l.key))}` : ""}${heldNote}` });
   if (ls.length) {
-    const series = ls.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values, partial: partialHours(r, l.key) }));
+    const series = ls.map((l) => ({ label: pname(l.key), color: pcolor(l.key), values: l.values, partial: partialHours(r, l.key), every: paceOf(l.key) }));
     lines(t.body, { hours: r.hours, series, height: 240, compactAxis: narrow(t.body), ariaLabel: `Total ${mt} per platform, hourly` });
     t.table.append(linesTable(r.hours, series));
   } else {
@@ -1191,7 +1192,7 @@ function drawReception(root, r, mt) {
   }
 
   // Followers: small multiples, each on its own scale; platforms not yet connected named.
-  const f = chartCard(stack, { title: "Followers per platform, hourly", note: "Each panel has its own scale. Shaded hours have no snapshot." });
+  const f = chartCard(stack, { title: "Followers per platform, hourly", note: ["Each panel has its own scale. Shaded hours have no snapshot.", paceNote(fol.map((l) => l.key))].filter(Boolean).join(" ") });
   const grid = h("div", { class: "multiples" });
   f.body.append(grid);
   for (const l of fol) {
@@ -1200,10 +1201,10 @@ function drawReception(root, r, mt) {
       "div",
       { class: "mult" },
       h("div", { class: "mult-head" }, swatch(l.key), pname(l.key), h("span", { class: "v" }, fmt.format(x.value))),
-      h("div", { class: "sub" }, readAt(r.hours[x.index])),
+      h("div", { class: "sub" }, readAt(r.hours[x.index], { every: paceOf(l.key) })),
     );
     grid.append(cell);
-    lines(cell, { hours: r.hours, series: [{ label: pname(l.key), color: pcolor(l.key), values: l.values }], height: 110, compactAxis: true, endLabels: false, ariaLabel: `${pname(l.key)} followers, hourly` });
+    lines(cell, { hours: r.hours, series: [{ label: pname(l.key), color: pcolor(l.key), values: l.values, every: paceOf(l.key) }], height: 110, compactAxis: true, endLabels: false, ariaLabel: `${pname(l.key)} followers, hourly` });
   }
   const empties = status.filter((x) => !fol.some((l) => l.key === x.platform));
   if (empties.length) {

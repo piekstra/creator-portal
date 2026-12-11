@@ -5,8 +5,9 @@
 import { h, icon, ICONS } from "./dom.js";
 import { api, PHONE, WRITES, ApiError } from "./api.js";
 import { SKINS, skinId, setSkinId, THEMES, themeChoice, setTheme } from "./skin.js";
-import { METRICS, STATES, stateLabel, stateTone, pname, pcolor, count, isNum, asOf, isStale, when, cap, plural } from "./format.js";
-import { chartCard, lines, linesTable } from "./charts.js";
+import { METRICS, STATES, stateLabel, stateTone, pname, pcolor, count, isNum, asOf, isStale, when, cap, plural, paceOf, paceOfAll } from "./format.js";
+import { chartCard, lines, linesTable, covered } from "./charts.js";
+import { oldest } from "./model.js";
 
 export { WRITES };
 /** How to reply and link, on a page that does neither. */
@@ -86,13 +87,18 @@ export function num(v, { cls = "cp-num" } = {}) {
 }
 
 /**
- * The time a number was read; marked when it is more than three hours old.
- * verb: what was done then. ages: false for what is only read when asked.
+ * The time a number was read; marked when it is two hours past its pace:
+ * `every`, the hours between its platform's reads (three hours old for an
+ * hourly one). verb: what was done then. ages: false for what is only read
+ * when asked.
  */
-export function readAt(iso, { prefix = "", verb = "read", ages = true } = {}) {
-  const t = h("time", { class: ["cp-read", ages && isStale(iso) ? "cp-stale" : ""], datetime: iso || undefined, title: iso ? when(iso, { dateStyle: "medium", timeStyle: "short" }) : undefined }, `${prefix}${asOf(iso, verb)}`);
+export function readAt(iso, { prefix = "", verb = "read", ages = true, every = 1 } = {}) {
+  const t = h("time", { class: ["cp-read", ages && isStale(iso, every) ? "cp-stale" : ""], datetime: iso || undefined, title: iso ? when(iso, { dateStyle: "medium", timeStyle: "short" }) : undefined }, `${prefix}${asOf(iso, verb)}`);
   return t;
 }
+
+/** The oldest reading among posts, marked by the slowest pace among their platforms. */
+export const readOldest = (posts, opts = {}) => readAt(oldest(posts), { ...opts, every: paceOfAll(posts) });
 
 /** A platform's name with its colour mark beside it (the text stays ink). */
 export function platformTag(p, { hollow = false } = {}) {
@@ -404,13 +410,15 @@ export async function historyCharts(parent, p, { compactAxis = false, height = 1
     return;
   }
   if (doc.cut) wrap.append(h("p", { class: "cp-muted cp-small" }, `The last ${plural(doc.days, "day")}; the hours before are on your Mac.`));
-  const missing = pts.filter((x) => !x.stored).length;
+  const every = paceOf(p.platform);
+  const missing = covered(pts.map((x) => (x.stored ? 0 : null)), every).filter((c) => !c).length;
+  const pace = every > 1 ? `${pname(p.platform)} is read every ${every} hours: the line joins one reading to the next.` : "";
   for (const mt of metrics) {
     const values = pts.map((x) => (x.stored ? x[mt] : null));
-    const series = [{ label: cap(mt), color: pcolor(p.platform), values }];
+    const series = [{ label: cap(mt), color: pcolor(p.platform), values, every }];
     const { body, table } = chartCard(wrap, {
       title: `${cap(mt)}, hourly`,
-      note: missing ? `${plural(missing, "hour")} with no snapshot shaded; nothing is drawn across them.` : null,
+      note: [missing ? `${plural(missing, "hour")} with no snapshot shaded; nothing is drawn across them.` : "", pace].filter(Boolean).join(" ") || null,
       cls: "cp-history-card",
     });
     lines(body, { hours, series, height, compactAxis, endLabels: true, ariaLabel: `${cap(mt)} of this post, hourly` });

@@ -1,7 +1,7 @@
 // One reading of the portal's documents, shaped for the views. Every skin
 // reads the same model, so a number means the same thing in each.
 
-import { METRICS, PLATFORMS, isNum, isoDate, now, plural, pname } from "./format.js";
+import { METRICS, PLATFORMS, isNum, isoDate, now, plural, pname, paceOf, setPaces, andList } from "./format.js";
 
 export const postKey = (p) => `${p.platform}:${p.id ?? p.post_id}`;
 
@@ -101,7 +101,15 @@ export const entryRoute = (e) => (e.design ? { view: "design", slug: e.design } 
 /** What tells one entry's work from another's: its design, or the one post. */
 export const entryKey = (e) => e.design || postKey(e.slots[0].post);
 
+/** A chart note's words for the platforms read less often than hourly; "" when every one is hourly. */
+export function paceNote(keys) {
+  const by = new Map();
+  for (const k of keys) if (paceOf(k) > 1) by.set(paceOf(k), [...(by.get(paceOf(k)) || []), pname(k)]);
+  return [...by].map(([n, names]) => `${andList(names)} ${names.length > 1 ? "are" : "is"} read every ${n} hours: a line joins one reading to the next.`).join(" ");
+}
+
 export function model({ status, content, art }) {
+  setPaces(status.platforms);
   const designs = content.designs || [];
   const unjoined = content.unjoined || [];
   const bySlug = new Map(designs.map((d) => [d.slug, d]));

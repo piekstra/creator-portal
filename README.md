@@ -42,7 +42,8 @@ platform only when you open it and say so.
 A count a platform does not report shows as "—" and is stored as null,
 never 0. Every number carries the time it was read. A chart breaks its
 line at an hour with no snapshot and shades it; nothing is interpolated.
-A platform's total at an hour is the sum over its posts, so an hour that
+A platform read every few hours draws a line from one reading to the
+next. A platform's total at an hour is the sum over its posts, so an hour that
 read only some of them (a watcher's log that follows new posts alone, a
 list cut at `post_limit`) is a gap too, and the chart says how many hours it
 left out. A headline total adds up each post's newest reading and shows the
@@ -106,7 +107,7 @@ SQLite database it fills once an hour, and nothing else:
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
-  the next run asks again. A block is its own state, `blocked`, and not a
+  the next run that is due asks again. A block is its own state, `blocked`, and not a
   sign-in to renew, which would not lift it. A reply refused by a block
   exits 5, not 3.
 
@@ -115,6 +116,14 @@ SQLite database it fills once an hour, and nothing else:
 `creator-portal schedule install` adds a launchd job that runs
 `creator-portal snapshot --scheduled` at minute 7 of every hour. An hourly
 pace is plenty for counts.
+
+Instagram, Facebook and Threads are read every 6 hours. One Meta app reads
+all three, and Meta blocked it after a day of hourly reads. A scheduled run
+skips a platform until its pace has passed since the last run that called
+its tool, and says when it is next. A run at the screen reads it whenever
+asked. `read_every` sets any platform's pace. Its numbers count as stale
+two hours past its pace, and its chart joins one reading to the next. An
+hour between them has no value of its own, and a longer wait is a gap.
 
 A scheduled run happens with nobody at the screen, so it never calls a
 tool in a way that could put up a dialog:
@@ -349,6 +358,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `watcher_stats`, `watcher_platform` | That watcher's counts log (JSON lines, `{"v": 1, "at", "followers", "posts": [...]}`), imported by each snapshot and used in place of the portal's own read while it is current; the platform it watches (default `divoom`) |
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
+| `read_every` | Hours between a platform's scheduled reads, 1 to 24, as `platform=hours` separated by commas (default 6 for the platforms whose program is named `meta`, 1 for the rest; a wrapper under another name needs it set) |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
 | `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |

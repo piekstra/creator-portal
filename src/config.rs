@@ -6,6 +6,7 @@
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::paths::{self, APP};
 
@@ -88,6 +89,10 @@ pub struct Config {
     /// Replaces the built-in platform list when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<PlatformCfg>>,
+    /// Hours between a platform's scheduled reads, by platform name, in
+    /// place of its default (`every`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read_every: BTreeMap<String, u32>,
     /// Where each design's drawing is: path templates in which `{slug}`
     /// stands for the design, tried in order. Read only, shown on the page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -120,10 +125,15 @@ pub struct Config {
 pub const DEFAULT_PORT: u16 = 8765;
 pub const DEFAULT_POST_LIMIT: u32 = 200;
 
+/// Hours between scheduled reads of the platforms read through `meta`.
+/// One Meta app reads Instagram, Facebook and Threads, and Meta blocked it
+/// on 2026-12-11 after a day of hourly reads of all three.
+pub const META_EVERY: u32 = 6;
+
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
-                        port, post_limit, art, art_face, playlists, playlist_library, flow_tool, pixoo, \
-                        phone_drive";
+                        port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
+                        pixoo, phone_drive";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -176,6 +186,17 @@ impl Config {
         self.post_limit.unwrap_or(DEFAULT_POST_LIMIT)
     }
 
+    /// Hours between `p`'s scheduled reads: `read_every`, else
+    /// [`META_EVERY`] for a platform read through `meta`, else every hour.
+    pub fn every(&self, p: &PlatformCfg) -> u32 {
+        let through_meta =
+            std::path::Path::new(&p.program).file_name() == Some(std::ffi::OsStr::new("meta"));
+        self.read_every
+            .get(&p.name)
+            .copied()
+            .unwrap_or(if through_meta { META_EVERY } else { 1 })
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), CliError> {
         let text = |v: &str| (!v.is_empty()).then(|| v.to_string());
         let list = |v: &str| -> Result<Vec<String>, CliError> {
@@ -225,6 +246,26 @@ impl Config {
                             CliError::Usage(format!("port must be 1-65535, not {v}"))
                         })?),
                     }
+            }
+            "read_every" => {
+                let mut every = BTreeMap::new();
+                for item in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    let bad = || {
+                        CliError::Usage(format!(
+                            "read_every is platform=hours, separated by commas, hours 1-24; not {item}"
+                        ))
+                    };
+                    let (name, hours) = item.split_once('=').ok_or_else(bad)?;
+                    let hours: u32 = hours
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=24).contains(n))
+                        .ok_or_else(bad)?;
+                    let name = self.platform(name.trim())?.name;
+                    every.insert(name, hours);
+                }
+                self.read_every = every;
             }
             "post_limit" => {
                 self.post_limit = match value {
@@ -296,6 +337,39 @@ mod tests {
         assert!(c.set("nope", "1").is_err());
         c.set("plan_dir", "").unwrap();
         assert_eq!(c.plan_dir, None);
+    }
+
+    #[test]
+    fn meta_s_platforms_are_read_every_six_hours_unless_set() {
+        let mut c = Config::default();
+        let every = |c: &Config| -> Vec<(String, u32)> {
+            c.platforms()
+                .iter()
+                .map(|p| (p.name.clone(), c.every(p)))
+                .collect()
+        };
+        let six: Vec<String> = every(&c)
+            .into_iter()
+            .filter(|(_, h)| *h == META_EVERY)
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(six, ["instagram", "facebook", "threads"]);
+        c.set("read_every", "threads=1, divoom=2").unwrap();
+        let got = every(&c);
+        assert!(got.contains(&("threads".into(), 1)));
+        assert!(got.contains(&("divoom".into(), 2)));
+        assert!(got.contains(&("instagram".into(), META_EVERY)));
+        for bad in [
+            "threads",
+            "threads=0",
+            "threads=25",
+            "threads=x",
+            "nowhere=2",
+        ] {
+            assert!(c.set("read_every", bad).is_err(), "{bad}");
+        }
+        c.set("read_every", "").unwrap();
+        assert!(c.read_every.is_empty());
     }
 
     #[test]

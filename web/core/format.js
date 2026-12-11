@@ -51,8 +51,18 @@ export const pinNow = (ms) => {
   nowOverride = ms;
 };
 
-export const STALE_MS = 3 * 3600e3;
-export const isStale = (iso) => !iso || now() - new Date(iso).getTime() > STALE_MS;
+// Hours between each platform's scheduled reads, from the status; 1 when it
+// does not say. A reading is stale once it is two hours past its pace.
+let paces = {};
+export const setPaces = (platforms) => {
+  paces = Object.fromEntries((platforms || []).map((p) => [p.platform, p.read_every || 1]));
+};
+export const paceOf = (platform) => paces[platform] || 1;
+/** The slowest pace among platform names or posts. */
+export const paceOfAll = (items) => Math.max(1, ...(items || []).map((x) => paceOf(typeof x === "string" ? x : x.platform)));
+export const isStale = (iso, every = 1) => !iso || now() - new Date(iso).getTime() > (every + 2) * 3600e3;
+/** "A", "A and B", "A, B and C". */
+export const andList = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 
 /** "12 min ago", "3 h ago", "4 days ago"; a time in the future is shown as a date. */
 export function ago(iso) {
