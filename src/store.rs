@@ -416,17 +416,18 @@ impl Store {
             > 0)
     }
 
-    /// The state of the latest scheduled run recorded for `platform`,
-    /// leaving out runs that found it busy; none before the first.
-    pub fn last_scheduled_state(&self, platform: &str) -> Result<Option<String>, CliError> {
+    /// The hour of the first scheduled run in `platform`'s latest unbroken
+    /// run of `state`: when the stop it is in began. Runs that found it
+    /// busy do not break it; none when its latest scheduled run is another.
+    pub fn stopped_since(&self, platform: &str, state: &str) -> Result<Option<String>, CliError> {
         self.conn
             .query_row(
-                "SELECT state FROM runs WHERE platform = ?1 AND scheduled = 1 AND state != 'busy'
-                 ORDER BY id DESC LIMIT 1",
-                params![platform],
+                "SELECT MIN(hour) FROM runs WHERE platform = ?1 AND scheduled = 1 AND state = ?2
+                 AND id > COALESCE((SELECT MAX(id) FROM runs WHERE platform = ?1 AND scheduled = 1
+                                    AND state NOT IN (?2, 'busy')), 0)",
+                params![platform, state],
                 |r| r.get(0),
             )
-            .optional()
             .map_err(sql)
     }
 
@@ -779,6 +780,39 @@ mod tests {
         let first = s.daily_backup().unwrap();
         assert!(first.as_ref().is_some_and(|p| p.exists()));
         assert!(s.daily_backup().unwrap().is_none(), "one a day");
+    }
+
+    #[test]
+    fn a_stop_began_with_the_first_scheduled_run_since_another_state() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        let run = |hour: &str, state: &str, scheduled: bool| {
+            s.record_run(&RunRecord {
+                platform: "youtube".into(),
+                hour: hour.into(),
+                started_at: hour.into(),
+                finished_at: hour.into(),
+                state: state.into(),
+                detail: None,
+                cli_version: None,
+                mode: None,
+                posts: None,
+                scheduled,
+            })
+            .unwrap()
+        };
+        run("2026-01-01T00:00:00Z", "failed", true);
+        run("2026-01-01T01:00:00Z", "ok", true);
+        run("2026-01-01T02:00:00Z", "failed", true);
+        run("2026-01-01T03:00:00Z", "ok", false);
+        run("2026-01-01T03:00:00Z", "busy", true);
+        run("2026-01-01T04:00:00Z", "failed", true);
+        assert_eq!(
+            s.stopped_since("youtube", "failed").unwrap().as_deref(),
+            Some("2026-01-01T02:00:00Z"),
+            "a run at the screen or a busy one does not break it"
+        );
+        assert_eq!(s.stopped_since("youtube", "blocked").unwrap(), None);
     }
 
     #[test]

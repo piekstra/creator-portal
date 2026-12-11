@@ -1,22 +1,27 @@
 //! Telling the owner, away from the screen, that a scheduled snapshot
 //! stopped reading a platform, or reads it again.
 //!
-//! The configured `alert_command` (a program, then its arguments) is run
-//! at most once per scheduled run, and only for a run with such news, with
-//! the message as its last argument, for at most [`ALERT_TIMEOUT`]. It is
-//! called like a platform's tool: a scheduled run calls only a command,
-//! binary and arguments alike, that has run at the screen (`creator-portal
-//! alert` sends a test and allows it), and one that timed out is not
-//! called again until it has. An alert that fails does not fail the run.
-//! Its news is kept and goes with the next scheduled run's message, so a
-//! stop is not lost and is not sent twice. Nothing is retried within a run.
+//! Each scheduled run compares every platform it called with what the
+//! alerts last told: a platform that stopped in a state not yet told, and
+//! one told stopped that reads again, are news. The configured
+//! `alert_command` (a program, then its arguments) is run at most once per
+//! scheduled run, and only for a run with news, with the message as its
+//! last argument, for at most [`ALERT_TIMEOUT`]. What was told moves on
+//! only once a message has gone, so news a run could not send, or a run
+//! that ended before sending, is news again for the next run, and nothing
+//! is told twice. Nothing is retried within a run.
+//!
+//! The command is called like a platform's tool: a scheduled run calls it
+//! only as it last ran at the screen, binary and arguments alike
+//! (`creator-portal alert` sends a test and allows it), and one that timed
+//! out is not called again until it has run there once more.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::config::Config;
@@ -38,11 +43,13 @@ const BINARY_KEY: &str = "alert_command";
 /// The most of a tool's own message an alert quotes.
 const DETAIL_CHARS: usize = 300;
 
-/// News no alert could carry yet, in the data directory.
-const UNSENT_FILE: &str = "alerts-unsent.json";
-const UNSENT_SCHEMA: &str = "creator-portal-alerts-unsent/v1";
-/// The most unsent news kept; the oldest goes first.
-const UNSENT_MAX: usize = 20;
+/// What the alerts last told: each platform last told stopped, and the
+/// state it was told in. A platform not in it was last told reading, or
+/// never mentioned.
+const TOLD_FILE: &str = "alerts-told.json";
+const TOLD_SCHEMA: &str = "creator-portal-alerts-told/v1";
+
+type Told = BTreeMap<String, String>;
 
 /// States in which a run did not read the platform.
 pub fn stopped(state: &str) -> bool {
@@ -53,52 +60,47 @@ pub fn stopped(state: &str) -> bool {
 }
 
 /// One platform's news.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
-    /// The hour of the run it came from.
-    pub hour: String,
     pub platform: String,
     /// The state it stopped in, or `ok` when it reads again.
     pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// For a stop, the hour of the first scheduled run in that state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
 /// What a scheduled run did about its news.
 #[derive(Debug, Clone, Serialize)]
 pub struct Sent {
-    /// This run's news.
     pub events: Vec<Event>,
-    /// How many items of earlier runs' unsent news went with it.
-    pub earlier: usize,
     pub sent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-/// The news in one run's results: each platform that stopped in a state
-/// its last scheduled run was not in, and each that reads again after
-/// stopping. `before` holds each platform's state after the last scheduled
-/// run. A hold that follows a timeout is the timeout's own consequence.
-pub fn events(
-    hour: &str,
-    before: &HashMap<String, String>,
-    results: &[PlatformResult],
-) -> Vec<Event> {
+/// The news in one run's results, against what was last `told`: each
+/// platform stopped in a state it was not told in, and each told stopped
+/// that reads again. A hold that follows a told timeout is the timeout's
+/// own consequence. A platform the run did not call (skipped, busy) is
+/// left as it was.
+pub fn events(told: &Told, results: &[PlatformResult]) -> Vec<Event> {
     results
         .iter()
         .filter(|r| {
-            let prev = before.get(&r.platform).map(String::as_str);
+            let was = told.get(&r.platform).map(String::as_str);
             if stopped(&r.state) {
-                prev != Some(r.state.as_str()) && !(r.state == "held" && prev == Some("timeout"))
+                was != Some(r.state.as_str()) && !(r.state == "held" && was == Some("timeout"))
             } else {
-                r.state == "ok" && prev.is_some_and(stopped)
+                r.state == "ok" && was.is_some()
             }
         })
         .map(|r| Event {
-            hour: hour.to_string(),
             platform: r.platform.clone(),
             state: r.state.clone(),
+            since: None,
             detail: r.detail.clone().filter(|_| r.state != "ok"),
         })
         .collect()
@@ -119,27 +121,19 @@ fn label(state: &str) -> &str {
     }
 }
 
-/// The alert's text: the run's hour and a line for each platform of its
-/// news, then the news earlier runs could not send, each with its hour.
-pub fn message(hour: &str, events: &[Event], earlier: &[Event]) -> String {
-    let line = |e: &Event| {
-        let mut l = format!("{}: {}", e.platform, label(&e.state));
+/// The alert's text: the run's hour, then a line for each platform, with
+/// the hour a stop began when that was an earlier run.
+pub fn message(hour: &str, events: &[Event]) -> String {
+    let mut text = format!("creator-portal, scheduled snapshot of {hour}:");
+    for e in events {
+        text.push_str(&format!("\n{}: {}", e.platform, label(&e.state)));
+        if let Some(since) = e.since.as_deref().filter(|s| *s != hour) {
+            text.push_str(&format!(" since {since}"));
+        }
         if let Some(d) = &e.detail {
             let clipped: String = d.chars().take(DETAIL_CHARS).collect();
             let more = if clipped.len() < d.len() { "…" } else { "" };
-            l.push_str(&format!(" ({clipped}{more})"));
-        }
-        l
-    };
-    let mut text = format!("creator-portal, scheduled snapshot of {hour}:");
-    for e in events {
-        text.push('\n');
-        text.push_str(&line(e));
-    }
-    if !earlier.is_empty() {
-        text.push_str("\nNot sent at the time:");
-        for e in earlier {
-            text.push_str(&format!("\n{} {}", e.hour, line(e)));
+            text.push_str(&format!(" ({clipped}{more})"));
         }
     }
     text
@@ -176,36 +170,25 @@ fn unattended(cfg: &Config, store: &Store) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// News earlier runs could not send, and why a kept copy could not be read.
-fn unsent(store: &Store) -> (Vec<Event>, Option<String>) {
-    let path = store.dir.join(UNSENT_FILE);
-    let again = "the next alert that is not sent replaces it";
-    match kept::read(&path, "/schema", UNSENT_SCHEMA, again) {
-        Ok(None) => (Vec::new(), None),
-        Ok(Some(v)) => match serde_json::from_value(v["events"].clone()) {
-            Ok(events) => (events, None),
-            Err(e) => (Vec::new(), Some(kept::unusable(&path, e, again))),
+/// What the alerts last told, and why a kept copy could not be read (then
+/// taken as nothing told, so a stop is told again rather than not at all).
+fn told(store: &Store) -> (Told, Option<String>) {
+    let path = store.dir.join(TOLD_FILE);
+    let again = "the next alert that is sent replaces it";
+    match kept::read(&path, "/schema", TOLD_SCHEMA, again) {
+        Ok(None) => (Told::new(), None),
+        Ok(Some(v)) => match serde_json::from_value(v["stopped"].clone()) {
+            Ok(t) => (t, None),
+            Err(e) => (Told::new(), Some(kept::unusable(&path, e, again))),
         },
-        Err(fault) => (Vec::new(), Some(fault.to_string())),
+        Err(fault) => (Told::new(), Some(fault.to_string())),
     }
 }
 
-/// Keep `events` for the next run's alert (the newest [`UNSENT_MAX`]), or
-/// remove the kept copy when there are none.
-fn keep_unsent(store: &Store, events: &[Event]) -> Result<(), CliError> {
-    let path = store.dir.join(UNSENT_FILE);
-    if events.is_empty() {
-        return match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(CliError::Other(format!("{}: {e}", path.display())))
-            }
-            _ => Ok(()),
-        };
-    }
-    let from = events.len().saturating_sub(UNSENT_MAX);
+fn keep_told(store: &Store, t: &Told) -> Result<(), CliError> {
     kept::write(
-        &path,
-        &json!({"schema": UNSENT_SCHEMA, "events": &events[from..]}),
+        &store.dir.join(TOLD_FILE),
+        &json!({"schema": TOLD_SCHEMA, "stopped": t}),
     )
 }
 
@@ -244,65 +227,71 @@ fn call(path: &Path, lead: &[String], text: &str) -> Result<(), (String, bool)> 
     }
 }
 
-/// After a scheduled run: send its news and any earlier runs could not,
-/// in one call, when there is some and an `alert_command` is set. Never an
-/// error: what went wrong is in the result, and unsent news is kept.
-pub fn after_run(cfg: &Config, store: &Store, hour: &str, events: Vec<Event>) -> Option<Sent> {
+/// After a scheduled run (its results already recorded): send its news in
+/// one call, when there is some and an `alert_command` is set, and move
+/// what was told on once it has gone. Never an error: what went wrong is
+/// in the result.
+pub fn after_run(
+    cfg: &Config,
+    store: &Store,
+    hour: &str,
+    results: &[PlatformResult],
+) -> Option<Sent> {
     if cfg.alert_command.is_empty() {
         return None;
     }
-    let (earlier, unreadable) = unsent(store);
-    if events.is_empty() && earlier.is_empty() && unreadable.is_none() {
-        return None;
+    let (mut was, unreadable) = told(store);
+    let mut news = events(&was, results);
+    if news.is_empty() {
+        return unreadable.map(|u| Sent {
+            events: news,
+            sent: false,
+            error: Some(u),
+        });
     }
-    let all: Vec<Event> = earlier.iter().chain(&events).cloned().collect();
-    let mut notes: Vec<String> = Vec::new();
-    let sent = if all.is_empty() {
-        false
-    } else {
-        match unattended(cfg, store) {
-            Ok(Some(path)) => match call(
-                &path,
-                &cfg.alert_command[1..],
-                &message(hour, &events, &earlier),
-            ) {
-                Ok(()) => true,
-                Err((why, timed_out)) => {
-                    notes.push(why);
-                    if timed_out {
-                        // Most likely a dialog waiting for a person: no more
-                        // unattended calls until one runs it at the screen.
-                        let _ = store.forget_binary(BINARY_KEY);
-                        notes.push(
-                            "scheduled runs send no alert until `creator-portal alert` runs at the screen"
-                                .into(),
-                        );
-                    }
-                    false
-                }
-            },
-            Ok(None) => return None,
-            Err(why) => {
+    for e in news.iter_mut().filter(|e| e.state != "ok") {
+        e.since = store.stopped_since(&e.platform, &e.state).ok().flatten();
+    }
+    let mut notes: Vec<String> = unreadable.into_iter().collect();
+    let sent = match unattended(cfg, store) {
+        Ok(Some(path)) => match call(&path, &cfg.alert_command[1..], &message(hour, &news)) {
+            Ok(()) => true,
+            Err((why, timed_out)) => {
                 notes.push(why);
+                if timed_out {
+                    // Most likely a dialog waiting for a person: no more
+                    // unattended calls until one runs it at the screen.
+                    let _ = store.forget_binary(BINARY_KEY);
+                    notes.push(
+                        "scheduled runs send no alert until `creator-portal alert` runs at the screen"
+                            .into(),
+                    );
+                }
                 false
             }
+        },
+        Ok(None) => return None,
+        Err(why) => {
+            notes.push(why);
+            false
         }
     };
-    if !all.is_empty() {
-        if let Err(e) = keep_unsent(store, if sent { &[] } else { &all }) {
-            notes.push(if sent {
-                format!("the news sent could not be cleared, and may go again: {e}")
+    if sent {
+        for e in &news {
+            if e.state == "ok" {
+                was.remove(&e.platform);
             } else {
-                format!("the news could not be kept for the next run: {e}")
-            });
+                was.insert(e.platform.clone(), e.state.clone());
+            }
+        }
+        if let Err(e) = keep_told(store, &was) {
+            notes.push(format!(
+                "what was sent could not be kept, so it may be sent again: {e}"
+            ));
         }
     }
-    if let Some(u) = unreadable {
-        notes.push(format!("earlier unsent news could not be read: {u}"));
-    }
     Some(Sent {
-        events,
-        earlier: earlier.len(),
+        events: news,
         sent,
         error: (!notes.is_empty()).then(|| notes.join("; ")),
     })
@@ -330,14 +319,14 @@ pub fn send_now(cfg: &Config, store: &Store, text: &str) -> Result<PathBuf, CliE
 }
 
 /// For `status`: the alert tool, whether a scheduled run may call it, and
-/// how much news waits to be sent.
+/// which platforms the alerts last told stopped.
 pub fn status(cfg: &Config, store: &Store) -> Option<Value> {
     let program = cfg.alert_command.first()?;
     let r = unattended(cfg, store);
-    let (waiting, unreadable) = unsent(store);
+    let (stopped, unreadable) = told(store);
     Some(
         json!({"program": program, "ready": r.is_ok(), "detail": r.err(),
-                "unsent": waiting.len(), "unsent_error": unreadable}),
+                "told_stopped": stopped, "told_error": unreadable}),
     )
 }
 
@@ -358,14 +347,13 @@ mod tests {
     }
 
     #[test]
-    fn news_is_a_platform_stopping_in_a_new_state_or_reading_again() {
-        let before: HashMap<String, String> = [
-            ("divoom", "ok"),
+    fn news_is_a_platform_stopping_in_a_state_not_told_or_reading_again_after_one() {
+        let told: Told = [
             ("instagram", "blocked"),
-            ("facebook", "ok"),
             ("threads", "timeout"),
             ("tiktok", "failed"),
             ("youtube", "signin"),
+            ("facebook", "failed"),
         ]
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -377,10 +365,10 @@ mod tests {
             result("threads", "held", Some("a dialog, most likely")),
             result("tiktok", "ok", None),
             result("youtube", "blocked", Some("now blocked")),
-            result("example", "held", Some("never run here")),
+            result("example", "ok", None),
             result("other", "skipped", Some("stored")),
         ];
-        let got = events("2026-01-01T00:00:00Z", &before, &results);
+        let got = events(&told, &results);
         let names: Vec<(&str, &str)> = got
             .iter()
             .map(|e| (e.platform.as_str(), e.state.as_str()))
@@ -390,8 +378,7 @@ mod tests {
             [
                 ("divoom", "failed"),
                 ("tiktok", "ok"),
-                ("youtube", "blocked"),
-                ("example", "held"),
+                ("youtube", "blocked")
             ]
         );
         assert_eq!(got[0].detail.as_deref(), Some("the service answered 503"));
@@ -399,53 +386,49 @@ mod tests {
     }
 
     #[test]
-    fn the_message_names_each_platform_in_the_pages_words_then_earlier_unsent_news() {
-        let long = "x".repeat(DETAIL_CHARS + 50);
+    fn the_message_names_each_platform_in_the_pages_words_and_when_a_stop_began() {
+        let event =
+            |platform: &str, state: &str, since: Option<&str>, detail: Option<String>| Event {
+                platform: platform.into(),
+                state: state.into(),
+                since: since.map(String::from),
+                detail,
+            };
+        let hour = "2026-01-01T00:00:00Z";
         let text = message(
-            "2026-01-01T00:00:00Z",
+            hour,
             &[
-                Event {
-                    hour: "2026-01-01T00:00:00Z".into(),
-                    platform: "instagram".into(),
-                    state: "blocked".into(),
-                    detail: Some("the app is blocked".into()),
-                },
-                Event {
-                    hour: "2026-01-01T00:00:00Z".into(),
-                    platform: "youtube".into(),
-                    state: "failed".into(),
-                    detail: Some(long),
-                },
-                Event {
-                    hour: "2026-01-01T00:00:00Z".into(),
-                    platform: "tiktok".into(),
-                    state: "ok".into(),
-                    detail: None,
-                },
+                event(
+                    "instagram",
+                    "blocked",
+                    Some(hour),
+                    Some("the app is blocked".into()),
+                ),
+                event(
+                    "youtube",
+                    "failed",
+                    None,
+                    Some("x".repeat(DETAIL_CHARS + 50)),
+                ),
+                event(
+                    "threads",
+                    "signin",
+                    Some("2025-12-31T21:00:00Z"),
+                    Some("signed out".into()),
+                ),
+                event("tiktok", "ok", None, None),
             ],
-            &[Event {
-                hour: "2025-12-31T23:00:00Z".into(),
-                platform: "threads".into(),
-                state: "signin".into(),
-                detail: Some("signed out".into()),
-            }],
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[0],
-            "creator-portal, scheduled snapshot of 2026-01-01T00:00:00Z:"
+            lines,
+            [
+                "creator-portal, scheduled snapshot of 2026-01-01T00:00:00Z:",
+                "instagram: App blocked (the app is blocked)",
+                &format!("youtube: Failed ({}…)", "x".repeat(DETAIL_CHARS)),
+                "threads: Sign-in needs renewing since 2025-12-31T21:00:00Z (signed out)",
+                "tiktok: reads again",
+            ]
         );
-        assert_eq!(lines[1], "instagram: App blocked (the app is blocked)");
-        assert_eq!(
-            lines[2],
-            format!("youtube: Failed ({}…)", "x".repeat(DETAIL_CHARS))
-        );
-        assert_eq!(lines[3], "tiktok: reads again");
-        assert_eq!(lines[4], "Not sent at the time:");
-        assert_eq!(
-            lines[5],
-            "2025-12-31T23:00:00Z threads: Sign-in needs renewing (signed out)"
-        );
-        assert_eq!(lines.len(), 6);
     }
 }

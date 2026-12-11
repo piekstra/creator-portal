@@ -11,7 +11,7 @@
 | When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
-| News a scheduled run could not send through the alert command (hours, platform names, states and the tools' messages), until an alert carries it | `alerts-unsent.json` in the data directory |
+| Which platforms the alerts last told stopped, and in which state (names and states only) | `alerts-told.json` in the data directory |
 | The scheduled job's log | `logs/` in the data directory |
 
 The data directory is `~/Library/Application Support/creator-portal` on
@@ -86,12 +86,13 @@ Nothing is uploaded unless you set it up (README, "On your phone").
 
 Nothing is sent unless you set `alert_command` (README, "Alerts").
 
-- **What leaves your computer.** A scheduled run with news passes one
+- **What leaves your computer.** A scheduled run with news, a platform
+  that stopped or reads again since the alerts last told, passes one
   message to the program you name, as its last argument: the run's hour,
-  and each affected platform's name and state with up to 300 characters of
-  the platform tool's own message, which can hold an error's words or a
-  path on this computer. Where it goes from there, a Slack channel say, is
-  that program's doing.
+  and each such platform's name and state, the hour a stop began, and up
+  to 300 characters of the platform tool's own message, which can hold an
+  error's words or a path on this computer. Where it goes from there, a
+  Slack channel say, is that program's doing.
 - **When.** Only from a scheduled run, and at most once per run. A run at
   the screen sends nothing.
 - **No dialog.** The command is called only as it last ran at the screen

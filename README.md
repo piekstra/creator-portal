@@ -148,25 +148,26 @@ argument. For Slack through `slck`, that is
 
 - One message per scheduled run that has news, naming each platform in
   the words the portal's pages use (App blocked, Sign-in needs renewing,
-  Held for you, Failed and so on) with the tool's own message.
-- A platform is news when it stops in a state its last scheduled run was
-  not in, and when it reads again after one. It stays quiet while the
-  platform stays stopped. A hold that follows a timeout is part of the
-  timeout.
-- A run at the screen sends nothing, since you see its results, and the
-  next scheduled run is compared with the scheduled run before it.
+  Held for you, Failed and so on) with the tool's own message, and the
+  hour a stop began when that was an earlier run.
+- News is worked out against what the alerts last told. A platform is
+  news when it stops in a state not yet told, and when it reads again
+  after a stop that was told. It stays quiet while the platform stays
+  stopped. A hold that follows a told timeout is part of the timeout.
+- What was told moves on only once a message has gone. So a stop a run
+  could not send, or one recorded by a run that ended before sending, is
+  news again for the next scheduled run, and nothing is told twice. A run
+  calls the tool at most once: nothing is retried within a run.
+- A run at the screen sends nothing, since you see its results.
 - The alert tool is called like a platform's tool. A scheduled run calls
   only the command, binary and arguments alike, that has run here at the
   screen. Run `creator-portal alert`, which sends a test, after setting
-  `alert_command`, after changing it, and after the tool is rebuilt. One
-  that runs out of time (30 seconds) is not called unattended again until
-  it has run at the screen once more.
+  `alert_command`, after changing any of it, and after the tool is
+  rebuilt. One that runs out of time (30 seconds) is not called unattended
+  again until it has run at the screen once more.
 - An alert that fails does not fail the run, and is in its output (`alert`
-  in `--json`, a warning otherwise). Its news is kept, the latest 20
-  items, and goes with the next scheduled run's message under "Not sent at
-  the time", each with its hour. A run calls the tool at most once:
-  nothing is retried within a run. `creator-portal status` says whether
-  alerts can be sent and how much news waits.
+  in `--json`, a warning otherwise). `creator-portal status` says whether
+  alerts can be sent and which platforms they last told stopped.
 
 ## Playlists
 
@@ -443,7 +444,7 @@ any later ledger or calendar entry for the post outranks it.
 | `publish` | Make the phone copy and upload it to your Drive. `--out FILE` writes it there instead |
 | `publish status`, `publish schedule install \| remove \| status` | When it was last uploaded; its own hourly job |
 | `drive login \| status \| logout \| folder …` | The Google sign-in and folder the phone copy is uploaded with |
-| `alert [text]` | Send a message through `alert_command` now, and let scheduled runs use that build of the tool |
+| `alert [text]` | Send a message through `alert_command` now, and let scheduled runs run that exact command (this build of the program, with these arguments); run it again after changing any argument |
 | `config show \| path \| set`, `ledger list \| add \| remove` | Settings |
 | `info`, `completions <shell>` | Family conventions |
 

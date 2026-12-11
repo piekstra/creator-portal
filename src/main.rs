@@ -148,8 +148,9 @@ enum Command {
     /// Lift a platform's hold so scheduled snapshots call it again.
     Release { platform: String },
     /// Send a message through `alert_command` now, at the screen, to see it
-    /// arrive. Scheduled snapshots send their alerts through this build of
-    /// the tool only after it has (its first keychain read may ask).
+    /// arrive, and allow scheduled snapshots to run that exact command
+    /// (this build of the program, with these arguments: its first keychain
+    /// read may ask). Run it again after changing any argument.
     Alert {
         /// The message (default: a short test).
         text: Option<String>,
@@ -418,24 +419,17 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     eprintln!("warning: counts log not imported: {e}");
                 }
                 if let Some(a) = &r.alert {
-                    let earlier = match a.earlier {
-                        0 => String::new(),
-                        n => format!(", with {n} item(s) of earlier news"),
-                    };
                     if a.sent {
-                        println!("alert sent: {} platform(s){earlier}", a.events.len());
+                        println!("alert sent: {} platform(s)", a.events.len());
                     }
                     if let Some(e) = &a.error {
-                        let kept = if a.sent {
+                        let again = if a.sent || a.events.is_empty() {
                             ""
                         } else {
-                            "; its news goes with the next scheduled run's alert"
+                            "; the next scheduled run tells it again"
                         };
-                        eprintln!("warning: alert: {e}{kept}");
+                        eprintln!("warning: alert: {e}{again}");
                     }
-                }
-                if let Some(b) = &r.backup {
-                    println!("backup: {b}");
                 }
             });
             Ok(())
@@ -464,13 +458,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         None => println!("alerts: through {}", a["program"].as_str().unwrap_or("")),
                         Some(why) => println!("alerts: not sent: {why}"),
                     }
-                    match a["unsent"].as_u64() {
-                        Some(n) if n > 0 => {
-                            println!("alerts: {n} item(s) of news wait for the next scheduled run")
-                        }
-                        _ => {}
+                    if let Some(told) = a["told_stopped"].as_object().filter(|t| !t.is_empty()) {
+                        let list: Vec<String> = told
+                            .iter()
+                            .map(|(p, st)| format!("{p} ({})", st.as_str().unwrap_or("")))
+                            .collect();
+                        println!("alerts: last told stopped: {}", list.join(", "));
                     }
-                    if let Some(e) = a["unsent_error"].as_str() {
+                    if let Some(e) = a["told_error"].as_str() {
                         println!("alerts: {e}");
                     }
                 }
