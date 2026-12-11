@@ -349,7 +349,8 @@ Settings live in `~/.config/creator-portal/config.json`
 A post is joined to its design by, in order:
 
 1. a link you made (`creator-portal link`, or the page's link form);
-2. a ledger entry;
+2. a ledger entry, which names the post by its id, or by its address under
+   `url` beside that;
 3. a calendar post that names its post id or address;
 4. a suggestion you confirmed (below), shown as joined by "suggestion".
 

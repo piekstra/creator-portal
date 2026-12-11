@@ -290,9 +290,14 @@ fn scalar(s: ScalarOwned) -> Value {
 pub struct LedgerPost {
     pub platform: String,
     pub post_id: String,
+    /// The post's address, where the ledger keeps it as `url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub design: String,
-    /// The key the id sat under (`art`, `face`).
-    pub variant: String,
+    /// The key the id sat under (`art`, `face`), when that is not the
+    /// design's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -317,28 +322,30 @@ pub fn load_ledger(cfg: &LedgerCfg) -> Result<Vec<LedgerPost>, CliError> {
 pub fn ledger_posts(v: &Value, cfg: &LedgerCfg) -> Vec<LedgerPost> {
     let mut out = Vec::new();
     for (design, body) in v.as_object().into_iter().flatten() {
-        walk(body, design, design, cfg, &mut out);
+        walk(body, design, None, cfg, &mut out);
     }
     out
 }
 
-fn walk(v: &Value, design: &str, key: &str, cfg: &LedgerCfg, out: &mut Vec<LedgerPost>) {
+fn walk(v: &Value, design: &str, key: Option<&str>, cfg: &LedgerCfg, out: &mut Vec<LedgerPost>) {
     let Some(m) = v.as_object() else { return };
     if let Some(id) = m.get(&cfg.id_key).and_then(|i| match i {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }) {
+        let text = |key: &str| m.get(key).and_then(Value::as_str).map(str::to_string);
         out.push(LedgerPost {
             platform: cfg.platform.clone(),
             post_id: id,
+            url: text("url"),
             design: design.to_string(),
-            variant: key.to_string(),
-            title: m.get("title").and_then(Value::as_str).map(str::to_string),
+            variant: key.map(str::to_string),
+            title: text("title"),
         });
     }
     for (k, child) in m {
-        walk(child, design, k, cfg, out);
+        walk(child, design, Some(k), cfg, out);
     }
 }
 
@@ -352,16 +359,41 @@ pub struct Join {
     pub variant: Option<String>,
 }
 
+/// The stored posts' ids by their addresses.
+#[derive(Debug, Default)]
+pub struct Addresses(HashMap<(String, String), String>);
+
+impl Addresses {
+    pub fn add(&mut self, platform: &str, url: &str, post_id: &str) {
+        let at = (platform.to_string(), Self::plain(url));
+        self.0.insert(at, post_id.to_string());
+    }
+
+    fn id(&self, platform: &str, url: &str) -> Option<String> {
+        let at = (platform.to_string(), Self::plain(url));
+        self.0.get(&at).cloned()
+    }
+
+    /// An address without what varies in how the same one is written: the
+    /// scheme, `www.` and a last slash.
+    fn plain(url: &str) -> String {
+        let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let bare = bare.strip_prefix("www.").unwrap_or(bare);
+        bare.trim_end_matches('/').to_string()
+    }
+}
+
 /// Every post the records name, by (platform, post id). A link made by hand
 /// wins over a ledger, a ledger over the calendar, and the calendar over a
-/// confirmed suggestion; a calendar slot can name its post by id or by
-/// address (`urls` maps a post's address to its id).
+/// confirmed suggestion. A ledger and a calendar slot can name a post by
+/// its address too: a platform may give a post one id as it is made and
+/// list it under another (Facebook, a Reel).
 pub fn joins(
     links: &[(String, String, String)],
     suggested: &[(String, String, String)],
     ledger: &[LedgerPost],
     cal: &Calendar,
-    urls: &HashMap<(String, String), String>,
+    urls: &Addresses,
 ) -> HashMap<(String, String), Join> {
     let mut j = HashMap::new();
     for (platform, post_id, design) in suggested {
@@ -376,11 +408,8 @@ pub fn joins(
     }
     for e in &cal.entries {
         for s in &e.slots {
-            let id = s.post_id.clone().or_else(|| {
-                s.url
-                    .as_ref()
-                    .and_then(|u| urls.get(&(s.platform.clone(), u.clone())).cloned())
-            });
+            let at = || urls.id(&s.platform, s.url.as_deref()?);
+            let id = s.post_id.clone().or_else(at);
             if let Some(id) = id {
                 j.insert(
                     (s.platform.clone(), id),
@@ -393,13 +422,18 @@ pub fn joins(
             }
         }
     }
-    for l in ledger {
+    let by_url = ledger.iter().filter_map(|l| {
+        let id = urls.id(&l.platform, l.url.as_deref()?)?;
+        Some((l, id))
+    });
+    let by_id = ledger.iter().map(|l| (l, l.post_id.clone()));
+    for (l, id) in by_url.chain(by_id) {
         j.insert(
-            (l.platform.clone(), l.post_id.clone()),
+            (l.platform.clone(), id),
             Join {
                 design: l.design.clone(),
                 by: "ledger",
-                variant: Some(l.variant.clone()),
+                variant: l.variant.clone(),
             },
         );
     }
@@ -497,7 +531,10 @@ mod tests {
         posts.sort_by(|a, b| a.post_id.cmp(&b.post_id));
         let got: Vec<(&str, &str, &str)> = posts
             .iter()
-            .map(|p| (p.post_id.as_str(), p.design.as_str(), p.variant.as_str()))
+            .map(|p| {
+                let variant = p.variant.as_deref().unwrap();
+                (p.post_id.as_str(), p.design.as_str(), variant)
+            })
             .collect();
         assert_eq!(
             got,
@@ -520,13 +557,8 @@ mod tests {
         let ledger = ledger_posts(&v, &cfg);
         let mut cal = parse_calendar(&fixture("calendar.yaml"), &platforms()).unwrap();
         cal.entries[0].slots[1].url = Some("https://example.invalid/v/1".into());
-        let urls = HashMap::from([(
-            (
-                "youtube".to_string(),
-                "https://example.invalid/v/1".to_string(),
-            ),
-            "yt1".to_string(),
-        )]);
+        let mut urls = Addresses::default();
+        urls.add("youtube", "https://example.invalid/v/1", "yt1");
         let links = vec![(
             "divoom".to_string(),
             "900003".to_string(),
@@ -539,6 +571,76 @@ mod tests {
             "example-lantern"
         );
         assert_eq!(j[&("youtube".into(), "yt1".into())].by, "calendar");
+    }
+
+    #[test]
+    fn a_ledger_names_a_post_listed_under_another_id_by_its_address() {
+        let cfg = LedgerCfg {
+            path: String::new(),
+            platform: "facebook".into(),
+            id_key: "post_id".into(),
+        };
+        let v: Value = serde_json::from_str(&fixture("ledger-social.json")).unwrap();
+        let ledger = ledger_posts(&v, &cfg);
+        let mut urls = Addresses::default();
+        for (platform, url, id) in [
+            (
+                "facebook",
+                "https://www.social.example/reel/900041/",
+                "900040_900051",
+            ),
+            (
+                "facebook",
+                "http://social.example/reel/900042",
+                "900040_900052",
+            ),
+            (
+                "facebook",
+                "https://www.social.example/reel/900043/",
+                "900040_900053",
+            ),
+            (
+                "instagram",
+                "https://www.social.example/reel/900041/",
+                "900061",
+            ),
+        ] {
+            urls.add(platform, url, id);
+        }
+        let none = Calendar::default();
+        let j = joins(&[], &[], &ledger, &none, &urls);
+        let at = |id: &str| j.get(&("facebook".to_string(), id.to_string()));
+        for (id, design) in [
+            ("900040_900051", "example-lantern"),
+            ("900040_900052", "snowy-harbour"),
+            ("900041", "example-lantern"),
+        ] {
+            let join = at(id).unwrap();
+            assert_eq!((join.design.as_str(), join.by), (design, "ledger"), "{id}");
+            assert_eq!(join.variant, None, "the design's own key is no variant");
+        }
+        assert_eq!(at("900040_900053"), None, "an address in no ledger");
+        assert_eq!(j.len(), 4, "nor is one of another platform's");
+
+        // A link outranks it, and so does an entry that has the id itself.
+        let link = |design: &str| {
+            (
+                "facebook".into(),
+                "900040_900051".into(),
+                design.to_string(),
+            )
+        };
+        let j = joins(&[link("by-hand")], &[], &ledger, &none, &urls);
+        assert_eq!(j[&("facebook".into(), "900040_900051".into())].by, "link");
+        let mut both = ledger.clone();
+        both[1].url = ledger[0].url.clone();
+        both[0].post_id = "900040_900051".into();
+        let j = joins(&[], &[link("suggested")], &both, &none, &urls);
+        let join = &j[&("facebook".into(), "900040_900051".into())];
+        assert_eq!(
+            (join.design.as_str(), join.by),
+            ("example-lantern", "ledger")
+        );
     }
 
     #[test]
@@ -564,7 +666,7 @@ mod tests {
                 "snowy-harbour".to_string(),
             ),
         ];
-        let j = joins(&[], &suggested, &ledger, &cal, &HashMap::new());
+        let j = joins(&[], &suggested, &ledger, &cal, &Addresses::default());
         let at = |id: &str| j.get(&("divoom".to_string(), id.to_string())).unwrap();
         assert_eq!(
             (at("900002").design.as_str(), at("900002").by),
