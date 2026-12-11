@@ -18,7 +18,7 @@
 //! text and like, and the send needs it.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,6 +139,58 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
 }
 
+/// Answer, and have the client close the connection after it.
+///
+/// tiny_http gives each connection a thread for as long as it is open, and
+/// can leave a new one in line behind others that are all still open (its
+/// pool counts a thread as free until it has woken to take its work). A
+/// browser keeps its connections open, so a page could wait forever. A
+/// connection that carries one request is in nobody's way.
+///
+/// This is `Request::respond` with one header more, which tiny_http would
+/// drop from the response. Cargo.toml holds tiny_http at the version this
+/// was written against; use `respond` again once its pool is fixed.
+fn send<R: Read>(req: Request, resp: Response<R>) {
+    let version = req.http_version().clone();
+    let asked = req.headers().to_vec();
+    let head_only = *req.method() == Method::Head;
+    let mut to = Closing {
+        to: req.into_writer(),
+        told: false,
+    };
+    // A client that left before its answer is nothing to act on.
+    let _ = resp
+        .raw_print(&mut to, version, &asked, head_only, None)
+        .and_then(|()| to.flush());
+}
+
+/// Passes a response through, with `Connection: close` after its first line.
+struct Closing<W> {
+    to: W,
+    told: bool,
+}
+
+impl<W: Write> Write for Closing<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.told {
+            return self.to.write(buf);
+        }
+        let Some(end) = buf.iter().position(|b| *b == b'\n') else {
+            return self.to.write(buf);
+        };
+        let (line, rest) = buf.split_at(end + 1);
+        self.to.write_all(line)?;
+        self.to.write_all(b"Connection: close\r\n")?;
+        self.told = true;
+        self.to.write_all(rest)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
 fn respond(req: Request, status: u16, content_type: &str, body: String) {
     let resp = Response::from_string(body)
         .with_status_code(status)
@@ -149,7 +201,7 @@ fn respond(req: Request, status: u16, content_type: &str, body: String) {
         .with_header(header("X-Frame-Options", "DENY"))
         .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
         .with_header(header("Cache-Control", "no-store"));
-    let _ = req.respond(resp);
+    send(req, resp);
 }
 
 /// An image from the owner's own art folders. It may be kept for a while:
@@ -169,7 +221,7 @@ fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
         .with_header(header("Referrer-Policy", "no-referrer"))
         .with_header(header("Cross-Origin-Resource-Policy", "same-origin"))
         .with_header(header("Cache-Control", "private, max-age=300"));
-    let _ = req.respond(resp);
+    send(req, resp);
 }
 
 fn json_reply(req: Request, status: u16, v: &Value) {

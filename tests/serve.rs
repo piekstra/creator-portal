@@ -421,3 +421,121 @@ fn tunes_render_once_for_this_page_only_and_playlists_read_no_account() {
         7001
     );
 }
+
+/// Connect as a browser does: one request, and the connection left open
+/// unless the answer says to close it.
+fn browse(port: u16, path: &str) -> std::io::Result<(String, Option<TcpStream>)> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port))?;
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    write!(tcp, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")?;
+    let mut raw = Vec::new();
+    let mut buf = [0; 4096];
+    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        match tcp.read(&mut buf)? {
+            0 => break,
+            n => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&raw).to_string();
+    let open = !head.contains("\r\nConnection: close\r\n");
+    Ok((head, open.then_some(tcp)))
+}
+
+#[test]
+fn no_connection_waits_behind_another() {
+    let portal = Portal::new();
+    let s = portal.serve(false);
+    let port = s.port;
+    for path in ["/", "/app.js", "/api/status", "/nowhere"] {
+        let (head, open) = browse(port, path).unwrap();
+        assert!(head.starts_with("HTTP/1.1 "), "{path}: {head}");
+        assert!(open.is_none(), "{path} leaves its connection open");
+    }
+    for _ in 0..20 {
+        let burst: Vec<_> = (0..12)
+            .map(|_| std::thread::spawn(move || browse(port, "/app.js")))
+            .collect();
+        // Connections still open stay so until the whole burst is answered.
+        let held: Vec<_> = burst.into_iter().map(|b| b.join().unwrap()).collect();
+        for answer in held {
+            let (head, _) = answer.expect("answered in time");
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        }
+    }
+}
+
+/// The whole answer to `request`, head and body as they came.
+fn raw_answer(port: u16, request: &str) -> (String, Vec<u8>) {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    write!(tcp, "{request}\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+    // No more requests, so the server closes its side after this answer.
+    tcp.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut raw = Vec::new();
+    tcp.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    (head, raw[split + 4..].to_vec())
+}
+
+/// A chunked body, put together.
+fn unchunked(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let line = body.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size = std::str::from_utf8(&body[..line]).unwrap();
+        let n = usize::from_str_radix(size.trim(), 16).unwrap();
+        body = &body[line + 2..];
+        out.extend_from_slice(&body[..n]);
+        body = &body[n + 2..];
+        if n == 0 {
+            assert!(body.is_empty(), "nothing after the last chunk");
+            return out;
+        }
+    }
+}
+
+#[test]
+fn closing_the_connection_changes_nothing_else_in_the_answer() {
+    let portal = Portal::new();
+    let big = [GIF, vec![7; 100_000].as_slice()].concat();
+    std::fs::write(portal.root.join("gallery/example-big-art.gif"), &big).unwrap();
+    let s = portal.serve(false);
+    let script = include_bytes!("../web/skins/console/skin.js");
+    // (request, its status, the body it must carry)
+    let asked: [(&str, &str, &[u8]); 6] = [
+        ("GET /art/art/snowy-harbour HTTP/1.1", "200", GIF),
+        ("GET /art/art/example-big HTTP/1.1", "200", &big),
+        ("GET /art/art/example-big HTTP/1.0", "200", &big),
+        ("GET /skins/console/skin.js HTTP/1.1", "200", script),
+        ("GET /skins/console/skin.js HTTP/1.0", "200", script),
+        ("HEAD /skins/console/skin.js HTTP/1.1", "403", b""),
+    ];
+    let mut chunked = 0;
+    for (request, status, body) in asked {
+        let (head, sent) = raw_answer(s.port, request);
+        let lines: Vec<&str> = head.split("\r\n").collect();
+        let version = request.rsplit(' ').next().unwrap();
+        assert!(
+            lines[0].starts_with(&format!("{version} {status} ")),
+            "{request}: {head}"
+        );
+        assert_eq!(lines[1], "Connection: close", "{request}");
+        let named = |name: &str| {
+            let is = |l: &&&str| l.to_ascii_lowercase().starts_with(&format!("{name}:"));
+            lines.iter().filter(is).count()
+        };
+        assert_eq!(named("connection"), 1, "{request}: {head}");
+        assert_eq!(named("content-security-policy"), 1, "{request}: {head}");
+        let pieces = named("transfer-encoding");
+        assert_eq!(pieces + named("content-length"), 1, "{request}: {head}");
+        chunked += pieces;
+        if pieces == 1 {
+            assert_eq!(unchunked(&sent), body, "{request}");
+        } else {
+            assert_eq!(sent, body, "{request}");
+        }
+    }
+    assert!(chunked >= 2, "a long body goes in chunks");
+}
