@@ -9,6 +9,7 @@
 //! (`snapshot`, the portal's refresh button) accepts the binary it finds and
 //! lifts the hold once the platform answers.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use pk_cli_core::CliError;
@@ -71,11 +72,18 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     let t = jiff::Timestamp::now();
     let hour = hour_of(t);
     let mut out = Vec::new();
+    let mut blocked: HashMap<String, PlatformResult> = HashMap::new();
     for p in cfg.platforms() {
         if !opts.only.is_empty() && !opts.only.contains(&p.name) {
             continue;
         }
-        out.push(one(cfg, store, &p, &hour, opts)?);
+        let r = one(cfg, store, &p, &hour, opts, blocked.get(&p.program))?;
+        if r.detail.as_deref().is_some_and(says_blocked) {
+            blocked
+                .entry(p.program.clone())
+                .or_insert_with(|| r.clone());
+        }
+        out.push(r);
     }
     // After the platforms, so this hour's own read wins over a log line
     // from the same hour; the log fills the hours the portal missed.
@@ -97,6 +105,15 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     })
 }
 
+/// Whether a platform refused a call because it has blocked the app behind
+/// it, in Meta's words. One app reads several platforms, and asking again
+/// during a block may make it last, so the rest of the run leaves it alone.
+fn says_blocked(detail: &str) -> bool {
+    ["API access blocked", "Cannot call API for app"]
+        .iter()
+        .any(|words| detail.contains(words))
+}
+
 fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
     PlatformResult {
         platform: platform.to_string(),
@@ -115,6 +132,7 @@ fn one(
     p: &PlatformCfg,
     hour: &str,
     opts: &Options,
+    blocked: Option<&PlatformResult>,
 ) -> Result<PlatformResult, CliError> {
     let started = now();
     let record = |store: &Store, r: &PlatformResult| -> Result<(), CliError> {
@@ -197,6 +215,17 @@ fn one(
         );
         store.set_hold(&p.name, &reason)?;
         let r = result(&p.name, "held", Some(reason));
+        record(store, &r)?;
+        return Ok(r);
+    }
+
+    if let Some(first) = blocked {
+        let why = first.detail.as_deref().unwrap_or_default();
+        let detail = format!(
+            "not asked: {} was refused in this run: {why}",
+            first.platform
+        );
+        let r = result(&p.name, &first.state, Some(detail));
         record(store, &r)?;
         return Ok(r);
     }
@@ -294,6 +323,64 @@ case "$1 $2" in
   "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"v1","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
   *) exit 2 ;;
 esac"#;
+
+    #[test]
+    fn a_blocked_app_is_not_asked_again_in_the_same_run() {
+        let d = tempfile::tempdir().unwrap();
+        // Two platforms through one tool, then one through another.
+        let refusing = |name: &str, message: &str| {
+            fake_cli(
+                d.path(),
+                name,
+                &format!(
+                    r#"
+case "$1 $2" in
+  "info --json") echo '{{"schema":"cli-info/v1","name":"x","version":"1.0.0","profiles":["social/v1"]}}' ;;
+  *) echo "$*" >> "$0.calls"; echo '{{"error":{{"code":"auth","message":"{message}"}}}}'; exit 3 ;;
+esac"#
+                ),
+            )
+        };
+        let snapshot = |tool: &Path, data: &str| {
+            let yt = fake_cli(d.path(), "yt", SOCIAL);
+            let cfg = Config {
+                platforms: Some(vec![
+                    platform("instagram", tool),
+                    platform("youtube", &yt),
+                    platform("facebook", tool),
+                    platform("threads", tool),
+                ]),
+                ..Config::default()
+            };
+            let mut store = Store::open(&d.path().join(data)).unwrap();
+            let opts = Options {
+                scheduled: false,
+                again: false,
+                only: vec![],
+            };
+            let r = run(&cfg, &mut store, &opts).unwrap();
+            let calls = std::fs::read_to_string(format!("{}.calls", tool.display())).unwrap();
+            (r.platforms, calls.lines().count())
+        };
+
+        for words in [
+            "the Graph API answered 400 (code 200): API access blocked.",
+            "the Graph API answered 400 (code 200): Cannot call API for app 900001",
+        ] {
+            let tool = refusing(&format!("meta{}", words.len()), words);
+            let (r, calls) = snapshot(&tool, &format!("data{}", words.len()));
+            let states: Vec<&str> = r.iter().map(|p| p.state.as_str()).collect();
+            assert_eq!(states, ["signin", "ok", "signin", "signin"]);
+            assert_eq!(calls, 1, "{words}");
+            let told = r[3].detail.as_deref().unwrap();
+            assert!(told.starts_with("not asked: instagram was refused"));
+            assert!(told.contains(words), "{told}");
+        }
+
+        // Any other refusal is one platform's own: the others are asked.
+        let tool = refusing("expired", "the token has expired");
+        assert_eq!(snapshot(&tool, "data-expired").1, 3);
+    }
 
     #[test]
     fn a_snapshot_stores_each_platform_and_skips_an_hour_already_stored() {

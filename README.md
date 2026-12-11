@@ -119,6 +119,9 @@ tool in a way that could put up a dialog:
   screen: `creator-portal snapshot`, or Refresh in the portal.
 - When a call runs out of time, most likely on such a dialog, the platform
   is held the same way.
+
+When Meta answers that it has blocked the app, no other platform that uses
+the same tool is asked in that run. The next run asks again.
 - A run at the screen accepts the binary it finds and lifts the hold once
   the platform answers. `creator-portal release <platform>` lifts a hold
   by hand.
