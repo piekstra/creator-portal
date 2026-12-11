@@ -93,7 +93,8 @@ Nothing is sent unless you set `alert_command` (README, "Alerts").
   to 300 characters of the platform tool's own message, which can hold an
   error's words or a path on this computer. With `alert_blocks` on, the
   same as Block Kit cards on its standard input, through a file in the
-  data directory that is removed after the call. Where it goes from there,
+  data directory that is removed after the call. One left by a call that
+  never returned is removed by the next card's call. Where it goes from there,
   a Slack channel say, is that program's doing.
 - **When.** Only from a scheduled run, and at most once per run. A run at
   the screen sends nothing.

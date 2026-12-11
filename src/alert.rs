@@ -313,37 +313,66 @@ fn test_blocks(text: &str) -> Value {
     ])
 }
 
+/// Staged cards older than any call lasts: left by a call that never
+/// returned (the portal stopped mid-call).
+const STALE_CARDS: Duration = Duration::from_secs(600);
+const CARD_PREFIX: &str = ".alert-blocks-";
+
+/// Remove the staged cards in `dir` that a call left behind.
+fn sweep_stale_cards(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if !e.file_name().to_string_lossy().starts_with(CARD_PREFIX) {
+            continue;
+        }
+        let age = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > STALE_CARDS) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Run the alert tool once with `text` last, and `blocks`, when given, as
-/// its standard input through a file in `dir` removed afterwards. The
-/// error says why it failed, and whether it ran out of time.
+/// its standard input through a file in `dir` removed afterwards. A card
+/// that cannot be staged is left out and the text goes alone, said in the
+/// note returned. The error says why the call failed, and whether it ran
+/// out of time.
 fn call(
     path: &Path,
     lead: &[String],
     text: &str,
     blocks: Option<&Value>,
     dir: &Path,
-) -> Result<(), (String, bool)> {
+) -> Result<Option<String>, (String, bool)> {
     let mut args = lead.to_vec();
     args.push(text.to_string());
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let input = dir.join(format!(".alert-blocks-{}.json", std::process::id()));
+    let input = dir.join(format!("{CARD_PREFIX}{}.json", std::process::id()));
+    let mut skipped = None;
     let stdin = match blocks {
         None => std::process::Stdio::null(),
         Some(b) => {
+            sweep_stale_cards(dir);
             let opened =
                 std::fs::write(&input, b.to_string()).and_then(|_| std::fs::File::open(&input));
             match opened {
                 Ok(f) => f.into(),
                 Err(e) => {
                     let _ = std::fs::remove_file(&input);
-                    let why = format!(
-                        "the blocks could not be written to {}: {e}",
-                        input.display()
-                    );
-                    return Err((why, false));
+                    skipped = Some(format!(
+                        "sent as text alone: the card could not be staged in {}: {e}",
+                        dir.display()
+                    ));
+                    std::process::Stdio::null()
                 }
             }
         }
@@ -353,7 +382,7 @@ fn call(
         let _ = std::fs::remove_file(&input);
     }
     match ran {
-        Raw::Exited { code: Some(0), .. } => Ok(()),
+        Raw::Exited { code: Some(0), .. } => Ok(skipped),
         Raw::Exited {
             code,
             stdout,
@@ -412,7 +441,10 @@ pub fn after_run(
             cfg.alert_blocks.then(|| blocks(hour, &news)).as_ref(),
             &store.dir,
         ) {
-            Ok(()) => true,
+            Ok(skipped) => {
+                notes.extend(skipped);
+                true
+            }
             Err((why, timed_out)) => {
                 notes.push(why);
                 if timed_out {
@@ -470,8 +502,13 @@ pub fn after_run(
 }
 
 /// `creator-portal alert`, at the screen: send `text` now, and once it
-/// has gone, let scheduled runs call this command.
-pub fn send_now(cfg: &Config, store: &Store, text: &str) -> Result<PathBuf, CliError> {
+/// has gone, let scheduled runs call this command. Returns the program,
+/// and a note when the card was left out.
+pub fn send_now(
+    cfg: &Config,
+    store: &Store,
+    text: &str,
+) -> Result<(PathBuf, Option<String>), CliError> {
     let Some((program, lead)) = cfg.alert_command.split_first() else {
         return Err(CliError::Usage(
             "no alert_command: `creator-portal config set alert_command <program>,<argument>,…` \
@@ -482,14 +519,14 @@ pub fn send_now(cfg: &Config, store: &Store, text: &str) -> Result<PathBuf, CliE
     let path = runner::resolve(program)
         .ok_or_else(|| CliError::NotFound(format!("{program} is not installed")))?;
     let card = cfg.alert_blocks.then(|| test_blocks(text));
-    call(&path, lead, text, card.as_ref(), &store.dir)
+    let skipped = call(&path, lead, text, card.as_ref(), &store.dir)
         .map_err(|(why, _)| CliError::Upstream(why))?;
     store.accept_binary(
         BINARY_KEY,
         &approved_as(&path, lead),
         runner::cdhash(&path).as_deref(),
     )?;
-    Ok(path)
+    Ok((path, skipped))
 }
 
 /// For `status`: the alert tool, whether a scheduled run may call it,
@@ -612,6 +649,91 @@ mod tests {
                 secs(hour)
             )
         );
+    }
+
+    #[test]
+    fn untrusted_words_are_clipped_and_escaped_and_an_hour_that_does_not_parse_stays_text() {
+        let long = "é<".repeat(DETAIL_CHARS);
+        let b = blocks(
+            "2026-01-01T00:00:00Z",
+            &[Event {
+                platform: "youtube".into(),
+                state: "failed".into(),
+                since: Some("not an hour <x>".into()),
+                detail: Some(long.clone()),
+            }],
+        );
+        let since = b[1]["fields"][1]["text"].as_str().unwrap();
+        assert_eq!(since, "*Since*\nnot an hour &lt;x&gt;");
+        let words = b[2]["text"]["text"].as_str().unwrap();
+        let first: String = long.chars().take(DETAIL_CHARS).collect();
+        assert_eq!(words, format!("*Tool's message*\n{}…", escape(&first)));
+        let short = blocks(
+            "2026-01-01T00:00:00Z",
+            &[Event {
+                platform: "youtube".into(),
+                state: "failed".into(),
+                since: None,
+                detail: Some("é".repeat(DETAIL_CHARS)),
+            }],
+        );
+        assert!(
+            !short[2]["text"]["text"].as_str().unwrap().ends_with('…'),
+            "exactly the limit is not clipped"
+        );
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("notify");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_staged_leaves_the_text_to_go_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let tool = script(
+            d.path(),
+            r#"cat > "$0.stdin"; for a; do last=$a; done; printf '%s' "$last" > "$0.text""#,
+        );
+        let nowhere = d.path().join("no-such-directory");
+        let note = call(&tool, &[], "the text", Some(&json!([])), &nowhere).unwrap();
+        assert!(note
+            .unwrap()
+            .starts_with("sent as text alone: the card could not be staged"));
+        let read =
+            |ext: &str| std::fs::read_to_string(format!("{}.{ext}", tool.display())).unwrap();
+        assert_eq!(read("text"), "the text");
+        assert_eq!(read("stdin"), "", "no card on its input");
+    }
+
+    #[test]
+    fn a_card_left_behind_by_a_call_that_never_returned_is_swept() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join(format!("{CARD_PREFIX}1.json"));
+        let fresh = d.path().join(format!("{CARD_PREFIX}2.json"));
+        let other = d.path().join("alerts-told.json");
+        for p in [&old, &fresh, &other] {
+            std::fs::write(p, "[]").unwrap();
+        }
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for p in [&old, &other] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(hour_ago)
+                .unwrap();
+        }
+        sweep_stale_cards(d.path());
+        assert!(!old.exists());
+        assert!(fresh.exists(), "a call may be using it");
+        assert!(other.exists(), "only staged cards");
     }
 
     #[test]

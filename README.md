@@ -152,7 +152,8 @@ the command the alert as Block Kit JSON on its standard input. Each
 platform gets a card: a header saying it stopped or reads again, its state
 and since when, and the tool's message. A context line gives the
 snapshot's hour, and Slack shows both times in each reader's own time
-zone. The text stays the notification's fallback.
+zone. The text stays the notification's fallback, and goes alone if the
+card cannot be written to the data directory.
 
 - One message per scheduled run that has news, naming each platform in
   the words the portal's pages use (App blocked, Sign-in needs renewing,
