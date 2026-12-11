@@ -157,7 +157,9 @@ argument. For Slack through `slck`, that is
 - What was told moves on only once a message has gone. So a stop a run
   could not send, or one recorded by a run that ended before sending, is
   news again for the next scheduled run, and nothing is told twice. A run
-  calls the tool at most once: nothing is retried within a run.
+  calls the tool at most once: nothing is retried within a run. What was
+  told belongs to the command that told it, so after a change of channel
+  or tool the next run tells the new one what is stopped now.
 - A run at the screen sends nothing, since you see its results.
 - The alert tool is called like a platform's tool. A scheduled run calls
   only the command, binary and arguments alike, that has run here at the
@@ -167,7 +169,9 @@ argument. For Slack through `slck`, that is
   again until it has run at the screen once more.
 - An alert that fails does not fail the run, and is in its output (`alert`
   in `--json`, a warning otherwise). `creator-portal status` says whether
-  alerts can be sent and which platforms they last told stopped.
+  alerts can be sent, which platforms they last told stopped, and how the
+  last attempt went: its run's hour, its platforms, and why it was not
+  sent.
 
 ## Playlists
 

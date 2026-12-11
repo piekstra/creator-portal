@@ -823,6 +823,10 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         assert_eq!(a.error.as_deref(), Some("notify exited 4: not signed in"));
         let a = sched(&mut store).alert.unwrap();
         assert_eq!((a.events.len(), a.sent), (1, false));
+        let last = &crate::alert::status(&cfg, &store).unwrap()["last"];
+        assert_eq!(last["sent"], false, "status shows the failed attempt");
+        assert_eq!(last["platforms"], serde_json::json!(["youtube"]));
+        assert_eq!(last["error"], "notify exited 4: not signed in");
         flag("fail", false);
         assert!(sched(&mut store).alert.unwrap().sent);
         assert!(sched(&mut store).alert.is_none(), "told once");
@@ -873,5 +877,27 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
             false
         );
         assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
+
+        // A new channel has been told nothing: once allowed, it hears of
+        // the stop still in effect.
+        assert_eq!(
+            crate::alert::status(&other, &store).unwrap()["told_stopped"],
+            serde_json::json!({})
+        );
+        crate::alert::send_now(&other, &store, "moved").unwrap();
+        assert!(
+            run(&other, &mut store, &scheduled)
+                .unwrap()
+                .alert
+                .unwrap()
+                .sent
+        );
+        let m = sent().pop().unwrap();
+        assert!(
+            m.starts_with("send elsewhere|creator-portal, scheduled snapshot"),
+            "{m}"
+        );
+        assert!(m.contains("\nyoutube: Failed ("), "{m}");
+        assert!(run(&other, &mut store, &scheduled).unwrap().alert.is_none());
     }
 }

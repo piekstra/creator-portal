@@ -431,6 +431,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         eprintln!("warning: alert: {e}{again}");
                     }
                 }
+                if let Some(b) = &r.backup {
+                    println!("backup: {b}");
+                }
             });
             Ok(())
         }
@@ -464,6 +467,25 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                             .map(|(p, st)| format!("{p} ({})", st.as_str().unwrap_or("")))
                             .collect();
                         println!("alerts: last told stopped: {}", list.join(", "));
+                    }
+                    if let Some(last) = a["last"].as_object() {
+                        let hour = last["hour"].as_str().unwrap_or("");
+                        let names: Vec<&str> = last["platforms"]
+                            .as_array()
+                            .map(|v| v.iter().filter_map(|p| p.as_str()).collect())
+                            .unwrap_or_default();
+                        if last["sent"] == true {
+                            println!(
+                                "alerts: last sent for the run of {hour}: {}",
+                                names.join(", ")
+                            );
+                        } else {
+                            println!(
+                                "alerts: not sent for the run of {hour} ({}): {}",
+                                names.join(", "),
+                                last["error"].as_str().unwrap_or("")
+                            );
+                        }
                     }
                     if let Some(e) = a["told_error"].as_str() {
                         println!("alerts: {e}");

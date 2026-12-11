@@ -9,7 +9,8 @@
 //! last argument, for at most [`ALERT_TIMEOUT`]. What was told moves on
 //! only once a message has gone, so news a run could not send, or a run
 //! that ended before sending, is news again for the next run, and nothing
-//! is told twice. Nothing is retried within a run.
+//! is told twice. Nothing is retried within a run. What was told belongs
+//! to the command that told it: another channel or tool is told afresh.
 //!
 //! The command is called like a platform's tool: a scheduled run calls it
 //! only as it last ran at the screen, binary and arguments alike
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::Config;
@@ -43,13 +44,35 @@ const BINARY_KEY: &str = "alert_command";
 /// The most of a tool's own message an alert quotes.
 const DETAIL_CHARS: usize = 300;
 
-/// What the alerts last told: each platform last told stopped, and the
-/// state it was told in. A platform not in it was last told reading, or
-/// never mentioned.
+/// What the alerts last told, through which command, and the last attempt.
 const TOLD_FILE: &str = "alerts-told.json";
 const TOLD_SCHEMA: &str = "creator-portal-alerts-told/v1";
 
+/// Each platform last told stopped, and the state it was told in. A
+/// platform not in it was last told reading, or never mentioned.
 type Told = BTreeMap<String, String>;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Kept {
+    /// The `alert_command` that told `stopped`. Another command (another
+    /// channel, another tool) has been told nothing.
+    #[serde(default)]
+    command: Vec<String>,
+    #[serde(default)]
+    stopped: Told,
+    #[serde(default)]
+    last: Option<Attempt>,
+}
+
+/// A scheduled run's attempt to tell its news.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attempt {
+    pub hour: String,
+    pub platforms: Vec<String>,
+    pub sent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 /// States in which a run did not read the platform.
 pub fn stopped(state: &str) -> bool {
@@ -170,25 +193,30 @@ fn unattended(cfg: &Config, store: &Store) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// What the alerts last told, and why a kept copy could not be read (then
-/// taken as nothing told, so a stop is told again rather than not at all).
-fn told(store: &Store) -> (Told, Option<String>) {
+/// What the alerts last told through this `alert_command`, and why a
+/// kept copy could not be read (then taken as nothing told, so a stop is
+/// told again rather than not at all).
+fn told(store: &Store, cfg: &Config) -> (Kept, Option<String>) {
     let path = store.dir.join(TOLD_FILE);
-    let again = "the next alert that is sent replaces it";
-    match kept::read(&path, "/schema", TOLD_SCHEMA, again) {
-        Ok(None) => (Told::new(), None),
-        Ok(Some(v)) => match serde_json::from_value(v["stopped"].clone()) {
-            Ok(t) => (t, None),
-            Err(e) => (Told::new(), Some(kept::unusable(&path, e, again))),
+    let again = "the next alert a scheduled run attempts replaces it";
+    let (mut kept, fault) = match kept::read(&path, "/schema", TOLD_SCHEMA, again) {
+        Ok(None) => (Kept::default(), None),
+        Ok(Some(v)) => match serde_json::from_value(v) {
+            Ok(k) => (k, None),
+            Err(e) => (Kept::default(), Some(kept::unusable(&path, e, again))),
         },
-        Err(fault) => (Told::new(), Some(fault.to_string())),
+        Err(fault) => (Kept::default(), Some(fault.to_string())),
+    };
+    if kept.command != cfg.alert_command {
+        kept.stopped.clear();
     }
+    (kept, fault)
 }
 
-fn keep_told(store: &Store, t: &Told) -> Result<(), CliError> {
+fn keep_told(store: &Store, k: &Kept) -> Result<(), CliError> {
     kept::write(
         &store.dir.join(TOLD_FILE),
-        &json!({"schema": TOLD_SCHEMA, "stopped": t}),
+        &json!({"schema": TOLD_SCHEMA, "command": k.command, "stopped": k.stopped, "last": k.last}),
     )
 }
 
@@ -240,8 +268,8 @@ pub fn after_run(
     if cfg.alert_command.is_empty() {
         return None;
     }
-    let (mut was, unreadable) = told(store);
-    let mut news = events(&was, results);
+    let (mut kept, unreadable) = told(store, cfg);
+    let mut news = events(&kept.stopped, results);
     if news.is_empty() {
         return unreadable.map(|u| Sent {
             events: news,
@@ -279,21 +307,36 @@ pub fn after_run(
     if sent {
         for e in &news {
             if e.state == "ok" {
-                was.remove(&e.platform);
+                kept.stopped.remove(&e.platform);
             } else {
-                was.insert(e.platform.clone(), e.state.clone());
+                kept.stopped.insert(e.platform.clone(), e.state.clone());
             }
         }
-        if let Err(e) = keep_told(store, &was) {
-            notes.push(format!(
-                "what was sent could not be kept, so it may be sent again: {e}"
-            ));
-        }
+    }
+    let error = (!notes.is_empty()).then(|| notes.join("; "));
+    kept.command = cfg.alert_command.clone();
+    kept.last = Some(Attempt {
+        hour: hour.to_string(),
+        platforms: news.iter().map(|e| e.platform.clone()).collect(),
+        sent,
+        error: error
+            .as_ref()
+            .map(|e| e.chars().take(DETAIL_CHARS).collect()),
+    });
+    let mut error = error;
+    if let Err(e) = keep_told(store, &kept) {
+        let what = if sent {
+            "what was sent could not be kept, so it may be sent again"
+        } else {
+            "this attempt could not be kept for `status`"
+        };
+        let note = format!("{what}: {e}");
+        error = Some(error.map_or(note.clone(), |x| format!("{x}; {note}")));
     }
     Some(Sent {
         events: news,
         sent,
-        error: (!notes.is_empty()).then(|| notes.join("; ")),
+        error,
     })
 }
 
@@ -318,15 +361,15 @@ pub fn send_now(cfg: &Config, store: &Store, text: &str) -> Result<PathBuf, CliE
     Ok(path)
 }
 
-/// For `status`: the alert tool, whether a scheduled run may call it, and
-/// which platforms the alerts last told stopped.
+/// For `status`: the alert tool, whether a scheduled run may call it,
+/// which platforms it last told stopped, and its last attempt.
 pub fn status(cfg: &Config, store: &Store) -> Option<Value> {
     let program = cfg.alert_command.first()?;
     let r = unattended(cfg, store);
-    let (stopped, unreadable) = told(store);
+    let (kept, unreadable) = told(store, cfg);
     Some(
         json!({"program": program, "ready": r.is_ok(), "detail": r.err(),
-                "told_stopped": stopped, "told_error": unreadable}),
+                "told_stopped": kept.stopped, "last": kept.last, "told_error": unreadable}),
     )
 }
 

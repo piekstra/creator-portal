@@ -11,7 +11,7 @@
 | When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
-| Which platforms the alerts last told stopped, and in which state (names and states only) | `alerts-told.json` in the data directory |
+| Which platforms the alerts last told stopped and in which state, the alert command that told them, and the last attempt (its hour, platform names, whether it was sent and why not) | `alerts-told.json` in the data directory |
 | The scheduled job's log | `logs/` in the data directory |
 
 The data directory is `~/Library/Application Support/creator-portal` on
