@@ -209,4 +209,64 @@ mod tests {
             .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), doc);
     }
+
+    /// A drawing whose moving copy is larger than `MOVING_EACH`: frames of
+    /// noise, which do not compress.
+    fn busy_drawing() -> Vec<u8> {
+        let palette: Vec<u8> = (0..=255).flat_map(|n| [n, n, n]).collect();
+        let mut noise = 1u32;
+        let mut out = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut out, 64, 64, &palette).unwrap();
+            for _ in 0..40 {
+                let pixels: Vec<u8> = std::iter::repeat_with(|| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (noise >> 24) as u8
+                })
+                .take(64 * 64)
+                .collect();
+                let frame = gif::Frame {
+                    width: 64,
+                    height: 64,
+                    buffer: pixels.into(),
+                    ..gif::Frame::default()
+                };
+                enc.write_frame(&frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn art_moves_for_a_posted_design_while_there_is_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let small_art = thumb::tests::drawing(64, 8);
+        std::fs::write(dir.path().join("example-lantern.gif"), &small_art).unwrap();
+        std::fs::write(dir.path().join("example-storm.gif"), busy_drawing()).unwrap();
+        let cfg = Config {
+            art: vec![dir.path().join("{slug}.gif").display().to_string()],
+            ..Config::default()
+        };
+        let frames = |slug: &str, posted: bool, left: &mut usize| {
+            let gif = drawing(&cfg, slug, Variant::Art, posted, left).unwrap();
+            thumb::tests::frames(&gif).2.len()
+        };
+        let moving = thumb::small(&small_art, usize::MAX).unwrap().len();
+        let busy = thumb::small(&busy_drawing(), usize::MAX).unwrap().len();
+        assert!(busy > MOVING_EACH, "{busy}");
+
+        // Room for one moving copy, and one byte short of a second.
+        let mut left = 2 * moving - 1;
+        assert_eq!(frames("example-lantern", false, &mut left), 1, "not posted");
+        assert_eq!(left, 2 * moving - 1, "a still takes no room");
+        assert_eq!(frames("example-lantern", true, &mut left), 2);
+        assert_eq!(left, moving - 1);
+        assert_eq!(frames("example-lantern", true, &mut left), 1, "no room");
+        assert_eq!(left, moving - 1);
+
+        // Too large on its own, whatever room there is.
+        let mut left = usize::MAX;
+        assert_eq!(frames("example-storm", true, &mut left), 1);
+        assert_eq!(left, usize::MAX);
+    }
 }

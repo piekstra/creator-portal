@@ -159,7 +159,7 @@ pub mod tests {
         out
     }
 
-    fn frames(bytes: &[u8]) -> (u16, u16, Vec<Frame<'static>>) {
+    pub fn frames(bytes: &[u8]) -> (u16, u16, Vec<Frame<'static>>) {
         let mut opts = DecodeOptions::new();
         opts.set_color_output(ColorOutput::Indexed);
         let mut d = opts.read_info(bytes).unwrap();

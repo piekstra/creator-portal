@@ -36,9 +36,8 @@ test("only fixed files are published, and every page runs under a policy", () =>
     const policy = page.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
     assert.match(policy || "", /^default-src 'none'; /, f);
     assert.doesNotMatch(policy, /unsafe|\*|accounts\.google|gstatic/, f);
-    for (const [, attrs, inside] of page.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
-      assert.match(attrs, /src="[a-z]+\.js"/, "no script from elsewhere");
-      assert.equal(inside, "", "no script in the page");
+    for (const script of page.split(/<script/i).slice(1)) {
+      assert.ok(/^ type="module" src="[a-z]+\.js"><\/script>/.test(script), "a script of the site's own, and none in the page");
     }
     assert.doesNotMatch(page, /<style|\sstyle=|\son[a-z]+=/, f);
     assert.doesNotMatch(page, /(?:src|href)="\//, `${f}: the site is not at the root of its host`);
@@ -47,7 +46,7 @@ test("only fixed files are published, and every page runs under a policy", () =>
   const index = text(join(site, "index.html"));
   assert.match(index, /script-src 'self'; /);
   assert.match(index, /connect-src https:\/\/www\.googleapis\.com;/);
-  assert.ok(index.includes(CLIENT));
+  assert.equal(index.match(/<meta name="google-client" content="([^"]*)">/)?.[1], CLIENT);
 });
 
 test("no address in the phone's code is the portal's own", () => {
