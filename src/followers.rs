@@ -185,7 +185,8 @@ fn change(n: Option<i64>) -> String {
 /// character is one column in Slack's code font too, each column as wide as
 /// its widest cell, two spaces apart, the platform left-aligned and the
 /// numbers right-aligned. Six platforms with counts under 100,000 come to
-/// 31 columns, narrow enough for a phone.
+/// 31 columns: narrow enough that it should fit a phone's code block
+/// without wrapping.
 pub fn table(rows: &[Row]) -> String {
     let ascii = |s: String| -> String {
         if s == DASH {
@@ -202,8 +203,8 @@ pub fn table(rows: &[Row]) -> String {
                 .collect()
         }
     };
-    // "Count", not "Followers": the card's header names them, and a phone
-    // shows about 33 columns of code before a row wraps.
+    // "Count", not "Followers": the card's header names them, and each
+    // column saved makes a wrap on a narrow screen less likely.
     let mut cells: Vec<[String; 4]> =
         vec![["Platform", "Count", "1 day", "7 days"].map(String::from)];
     for r in rows {
@@ -386,6 +387,16 @@ fn due(cfg: &Config, now: &jiff::Zoned) -> bool {
 /// its hour has come and `followers_command` is set. Never an error: what
 /// went wrong is in the result.
 pub fn after_run(cfg: &Config, store: &Store, now: &jiff::Zoned) -> Option<Sent> {
+    after_run_waiting(cfg, store, now, RUN_LOCK_WAIT)
+}
+
+/// [`after_run`], waiting up to `wait` for the card's lock.
+fn after_run_waiting(
+    cfg: &Config,
+    store: &Store,
+    now: &jiff::Zoned,
+    wait: Duration,
+) -> Option<Sent> {
     let cmd = &cfg.followers_command;
     if cmd.is_empty() || !due(cfg, now) {
         return None;
@@ -393,7 +404,7 @@ pub fn after_run(cfg: &Config, store: &Store, now: &jiff::Zoned) -> Option<Sent>
     let day = now.date().to_string();
     // Still taken: a send at the screen, or another run, is sending it now;
     // if that does not mark the day, the next scheduled run tries.
-    let _lock = match FileLock::acquire(&store.dir, LOCK, RUN_LOCK_WAIT) {
+    let _lock = match FileLock::acquire(&store.dir, LOCK, wait) {
         Ok(Some(l)) => l,
         Ok(None) => return None,
         Err(e) => {
@@ -612,7 +623,7 @@ mod tests {
                 .all(|l| l.is_ascii() && l.len() == lines[0].len()),
             "plain ASCII, every row as wide as the header: {t}"
         );
-        assert_eq!(lines[0].len(), 31, "narrow enough for a phone");
+        assert_eq!(lines[0].len(), 31);
         assert!(text(&rows).contains("7 days —"), "the text keeps its dash");
         let b = blocks(&rows);
         assert_eq!(b[0]["text"]["text"], "Followers today");
@@ -677,7 +688,9 @@ mod tests {
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::UTC);
         send_now(&cfg, &s, &report(&cfg, &s).unwrap(), &noon).unwrap();
-        let held = FileLock::acquire(&s.dir, LOCK, RUN_LOCK_WAIT)
+        // A wait, though the lock is free: a child another test forks can
+        // hold the descriptor send_now just closed for a moment.
+        let held = FileLock::acquire(&s.dir, LOCK, Duration::from_secs(1))
             .unwrap()
             .unwrap();
         let evening = "2026-01-10T20:07:00Z"
@@ -685,7 +698,7 @@ mod tests {
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::UTC);
         assert!(
-            after_run(&cfg, &s, &evening).is_none(),
+            after_run_waiting(&cfg, &s, &evening, Duration::from_millis(200)).is_none(),
             "another is sending"
         );
         drop(held);

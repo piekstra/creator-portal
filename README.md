@@ -200,8 +200,8 @@ another channel say, and add `--blocks-stdin,--no-unfurl` and
   is a dash, never 0, and nothing is filled in.
 - The table keeps to plain ASCII, its dash a `-`, so each character takes
   one column in Slack's code font too. Each column is as wide as its widest
-  cell. With counts under 100,000, six platforms come to 31 columns, which
-  a phone shows without wrapping.
+  cell. With counts under 100,000, six platforms come to 31 columns, narrow
+  enough that the table should fit a phone's code block without wrapping.
 - Under the table, when each platform was last read (in each reader's own
   time zone on Slack), and which platforms are read every few hours.
 - It goes from the first scheduled run at or after `followers_hour`, local
