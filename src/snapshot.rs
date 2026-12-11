@@ -28,8 +28,9 @@ const LOCK_WAIT_AT_SCREEN: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone, Serialize)]
 pub struct PlatformResult {
     pub platform: String,
-    /// `ok`, `skipped` (this hour is already stored), `held`, `signin`,
-    /// `missing`, `unavailable`, `busy`, `timeout`, `failed`.
+    /// `ok`, `skipped` (this hour is already stored), `held`, `blocked`
+    /// (the platform has blocked the app), `signin`, `missing`,
+    /// `unavailable`, `busy`, `timeout`, `failed`.
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -72,16 +73,18 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     let t = jiff::Timestamp::now();
     let hour = hour_of(t);
     let mut out = Vec::new();
-    let mut blocked: HashMap<String, PlatformResult> = HashMap::new();
+    // By program, the platform whose app turned out to be blocked. One app
+    // reads several platforms, and asking again during a block may make it
+    // last, so the rest of this run leaves them alone.
+    let mut blocked: HashMap<String, String> = HashMap::new();
     for p in cfg.platforms() {
         if !opts.only.is_empty() && !opts.only.contains(&p.name) {
             continue;
         }
-        let r = one(cfg, store, &p, &hour, opts, blocked.get(&p.program))?;
-        if r.detail.as_deref().is_some_and(says_blocked) {
-            blocked
-                .entry(p.program.clone())
-                .or_insert_with(|| r.clone());
+        let first = blocked.get(&p.program).map(String::as_str);
+        let r = one(cfg, store, &p, &hour, opts, first)?;
+        if r.state == "blocked" {
+            blocked.entry(p.program).or_insert(p.name);
         }
         out.push(r);
     }
@@ -105,15 +108,6 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     })
 }
 
-/// Whether a platform refused a call because it has blocked the app behind
-/// it, in Meta's words. One app reads several platforms, and asking again
-/// during a block may make it last, so the rest of the run leaves it alone.
-fn says_blocked(detail: &str) -> bool {
-    ["API access blocked", "Cannot call API for app"]
-        .iter()
-        .any(|words| detail.contains(words))
-}
-
 fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
     PlatformResult {
         platform: platform.to_string(),
@@ -132,7 +126,7 @@ fn one(
     p: &PlatformCfg,
     hour: &str,
     opts: &Options,
-    blocked: Option<&PlatformResult>,
+    blocked: Option<&str>,
 ) -> Result<PlatformResult, CliError> {
     let started = now();
     let record = |store: &Store, r: &PlatformResult| -> Result<(), CliError> {
@@ -220,12 +214,8 @@ fn one(
     }
 
     if let Some(first) = blocked {
-        let why = first.detail.as_deref().unwrap_or_default();
-        let detail = format!(
-            "not asked: {} was refused in this run: {why}",
-            first.platform
-        );
-        let r = result(&p.name, &first.state, Some(detail));
+        let detail = format!("not asked: in this run {first} answered that the app is blocked");
+        let r = result(&p.name, "blocked", Some(detail));
         record(store, &r)?;
         return Ok(r);
     }
@@ -370,16 +360,19 @@ esac"#
             let tool = refusing(&format!("meta{}", words.len()), words);
             let (r, calls) = snapshot(&tool, &format!("data{}", words.len()));
             let states: Vec<&str> = r.iter().map(|p| p.state.as_str()).collect();
-            assert_eq!(states, ["signin", "ok", "signin", "signin"]);
+            assert_eq!(states, ["blocked", "ok", "blocked", "blocked"]);
             assert_eq!(calls, 1, "{words}");
-            let told = r[3].detail.as_deref().unwrap();
-            assert!(told.starts_with("not asked: instagram was refused"));
-            assert!(told.contains(words), "{told}");
+            assert!(r[0].detail.as_deref().unwrap().contains(words));
+            assert_eq!(
+                r[3].detail.as_deref(),
+                Some("not asked: in this run instagram answered that the app is blocked")
+            );
         }
 
         // Any other refusal is one platform's own: the others are asked.
         let tool = refusing("expired", "the token has expired");
-        assert_eq!(snapshot(&tool, "data-expired").1, 3);
+        let (r, calls) = snapshot(&tool, "data-expired");
+        assert_eq!((r[0].state.as_str(), calls), ("signin", 3));
     }
 
     #[test]

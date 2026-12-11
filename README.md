@@ -47,8 +47,8 @@ read only some of them (a watcher's log that follows new posts alone, a
 list cut at `post_limit`) is a gap too, and the chart says how many hours it
 left out. A headline total adds up each post's newest reading and shows the
 oldest of their times.
-A platform whose tool is missing, prints the wrong profile, timed out or
-needs its sign-in renewed says so in its own words, and the others keep
+A platform whose tool is missing, prints the wrong profile, timed out, needs
+its sign-in renewed or has been blocked says so in its own words, and the others keep
 working.
 
 ## How it reads the platforms
@@ -103,6 +103,10 @@ SQLite database it fills once an hour, and nothing else:
   the log's newest line is two hours old, which means the watcher has
   stopped. A log line never replaces a reading the portal took in the same
   hour.
+- One Meta app reads Instagram, Facebook and Threads. When one of them
+  answers that Meta has blocked the app, the rest of that run, scheduled or
+  not, does not ask the others, and each shows as blocked. It is not a hold:
+  the next run asks again.
 
 ### The schedule
 
@@ -119,9 +123,6 @@ tool in a way that could put up a dialog:
   screen: `creator-portal snapshot`, or Refresh in the portal.
 - When a call runs out of time, most likely on such a dialog, the platform
   is held the same way.
-
-When Meta answers that it has blocked the app, no other platform that uses
-the same tool is asked in that run. The next run asks again.
 - A run at the screen accepts the binary it finds and lifts the hold once
   the platform answers. `creator-portal release <platform>` lifts a hold
   by hand.

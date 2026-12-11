@@ -156,7 +156,7 @@ input[type="text"], input[type="search"], textarea, select, .input {
 .platform-list li.hint:hover { background: transparent; }
 .platform-list .pname { font-weight: 500; }
 .platform-list .pstate { font-size: 11px; color: var(--text-2); }
-.platform-list .cp-state { color: var(--text-2); gap: 5px; }
+.platform-list .cp-state { color: var(--text-2); gap: 5px; white-space: normal; }
 .platform-list .cp-state-dot { width: 7px; height: 7px; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; display: inline-block; }
 .swatches { display: inline-flex; gap: 4px; }

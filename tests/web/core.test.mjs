@@ -187,7 +187,7 @@ test("opening a post runs its tool only when that cannot raise a sign-in unasked
   assert.equal(readsByItself("stale", post(null)), true, "an unreported count may be comments");
   assert.equal(readsByItself("ok", post(0)), false, "nothing to read");
   assert.equal(readsByItself("ok", post(0), "960001"), true, "unless the address names one");
-  for (const state of ["held", "signin", "never", "failed"]) assert.equal(readsByItself(state, post(3), "960001"), false, state);
+  for (const state of ["held", "signin", "blocked", "never", "failed"]) assert.equal(readsByItself(state, post(3), "960001"), false, state);
 });
 
 test("a person whose following is not known is in neither list", async () => {
