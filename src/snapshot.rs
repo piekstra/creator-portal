@@ -8,6 +8,9 @@
 //! time (most likely waiting on such a dialog). A run at the screen
 //! (`snapshot`, the portal's refresh button) accepts the binary it finds and
 //! lifts the hold once the platform answers.
+//!
+//! A scheduled run that stops reading a platform, or reads one again,
+//! says so once through the configured alert tool (`alert.rs`).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -57,6 +60,9 @@ pub struct SnapshotRun {
     pub imported: Option<crate::import::Imported>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_error: Option<String>,
+    /// A scheduled run's news, and whether `alert_command` sent it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert: Option<crate::alert::Sent>,
 }
 
 /// How old a watcher's counts log may be and still stand in for the
@@ -99,6 +105,12 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
         }
     }
     let backup = store.daily_backup()?.map(|p| p.display().to_string());
+    // Only unattended: a person at the screen sees the run's results.
+    let alert = if opts.scheduled {
+        crate::alert::after_run(cfg, store, &hour, &out)
+    } else {
+        None
+    };
     Ok(SnapshotRun {
         hour,
         scheduled: opts.scheduled,
@@ -106,6 +118,7 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
         backup,
         imported,
         import_error,
+        alert,
     })
 }
 
@@ -681,5 +694,210 @@ esac"#
             store.hold("tiktok").unwrap().is_none(),
             "a clean exit 3 raises no dialog: no hold"
         );
+    }
+
+    #[test]
+    fn a_scheduled_run_sends_a_stop_and_a_return_once_through_the_alert_tool() {
+        let d = tempfile::tempdir().unwrap();
+        // A platform that fails while `<it>.down` exists.
+        let yt = fake_cli(
+            d.path(),
+            "yt",
+            &format!(
+                "[ -f \"$0.down\" ] && [ \"$1\" != info ] && {{ echo '{{\"error\":{{\"code\":\"upstream\",\"message\":\"the service answered 503\"}}}}'; exit 5; }}\n{SOCIAL}"
+            ),
+        );
+        let down = |on: bool| {
+            let f = format!("{}.down", yt.display());
+            if on {
+                std::fs::write(f, "").unwrap()
+            } else {
+                let _ = std::fs::remove_file(f);
+            }
+        };
+        // An alert tool that keeps each message, fails while `<it>.fail`
+        // exists, and hangs while `<it>.slow` does.
+        let tool = fake_cli(
+            d.path(),
+            "notify",
+            r#"[ -f "$0.slow" ] && exec sleep 10
+[ -f "$0.fail" ] && { echo "not signed in" >&2; exit 4; }
+for a; do last=$a; done
+printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
+        );
+        let sent = || {
+            std::fs::read_to_string(format!("{}.sent", tool.display()))
+                .unwrap_or_default()
+                .split("=====\n")
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let flag = |name: &str, on: bool| {
+            let f = format!("{}.{name}", tool.display());
+            if on {
+                std::fs::write(f, "").unwrap()
+            } else {
+                let _ = std::fs::remove_file(f);
+            }
+        };
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        cfg.set(
+            "alert_command",
+            &format!("{}, send, alerts", tool.display()),
+        )
+        .unwrap();
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        store
+            .accept_binary(
+                "youtube",
+                &yt.display().to_string(),
+                runner::cdhash(&yt).as_deref(),
+            )
+            .unwrap();
+        let scheduled = Options {
+            scheduled: true,
+            again: true,
+            only: vec![],
+        };
+        let at_screen = Options {
+            scheduled: false,
+            again: true,
+            only: vec![],
+        };
+        let sched = |store: &mut Store| run(&cfg, store, &scheduled).unwrap();
+
+        // Never run at the screen: not called, and the run says why.
+        down(true);
+        let r = sched(&mut store);
+        assert_eq!(r.platforms[0].state, "failed");
+        let a = r.alert.unwrap();
+        assert!(!a.sent);
+        assert!(a.error.unwrap().contains("has not run here at the screen"));
+        assert!(sent().is_empty());
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], false);
+
+        // `creator-portal alert` at the screen sends and allows it. The stop
+        // was never told, so the next scheduled run tells it.
+        crate::alert::send_now(&cfg, &store, "a test").unwrap();
+        assert_eq!(sent(), ["send alerts|a test\n"]);
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
+        let a = sched(&mut store).alert.unwrap();
+        assert!(a.sent);
+        let m = &sent()[1];
+        assert!(m.starts_with("send alerts|creator-portal, scheduled snapshot of "));
+        assert!(m.contains("\nyoutube: Failed ("), "{m}");
+        assert!(m.contains("the service answered 503"), "{m}");
+        assert!(!m.contains(" since "), "it began this hour: {m}");
+        assert!(sched(&mut store).alert.is_none(), "told once");
+        assert_eq!(
+            crate::alert::status(&cfg, &store).unwrap()["told_stopped"],
+            serde_json::json!({"youtube": "failed"})
+        );
+
+        // Up again: told once.
+        down(false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert!(sent()[2].ends_with("\nyoutube: reads again\n"));
+        assert!(sched(&mut store).alert.is_none());
+        assert_eq!(sent().len(), 3);
+
+        // A run at the screen sends nothing and tells nothing.
+        down(true);
+        assert!(run(&cfg, &mut store, &at_screen).unwrap().alert.is_none());
+        down(false);
+        assert!(sched(&mut store).alert.is_none());
+        assert_eq!(sent().len(), 3);
+
+        // A tool that fails does not fail the run. What it could not tell is
+        // news again for the next run, one call each, until it is told.
+        flag("fail", true);
+        down(true);
+        let r = sched(&mut store);
+        assert_eq!(r.platforms[0].state, "failed");
+        let a = r.alert.unwrap();
+        assert!(!a.sent);
+        assert_eq!(a.error.as_deref(), Some("notify exited 4: not signed in"));
+        let a = sched(&mut store).alert.unwrap();
+        assert_eq!((a.events.len(), a.sent), (1, false));
+        let last = &crate::alert::status(&cfg, &store).unwrap()["last"];
+        assert_eq!(last["sent"], false, "status shows the failed attempt");
+        assert_eq!(last["platforms"], serde_json::json!(["youtube"]));
+        assert_eq!(last["error"], "notify exited 4: not signed in");
+        flag("fail", false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert!(sched(&mut store).alert.is_none(), "told once");
+        down(false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert_eq!(sent().len(), 5);
+
+        // A run that ended after recording a stop and before telling it
+        // (here, one with no alert tool) leaves it news for the next.
+        down(true);
+        let quiet = Config {
+            alert_command: vec![],
+            ..cfg.clone()
+        };
+        assert!(run(&quiet, &mut store, &scheduled).unwrap().alert.is_none());
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert!(sent()[5].contains("\nyoutube: Failed ("));
+        down(false);
+        sched(&mut store);
+        assert_eq!(sent().len(), 7);
+
+        // One that hangs is not called unattended again until it runs at
+        // the screen; its news waits for then.
+        flag("slow", true);
+        down(true);
+        let a = sched(&mut store).alert.unwrap();
+        assert!(a.error.unwrap().contains("gave no answer in 2 s"));
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], false);
+        flag("slow", false);
+        let a = sched(&mut store).alert.unwrap();
+        assert!(a.error.unwrap().contains("has not run here at the screen"));
+        assert_eq!(sent().len(), 7);
+        crate::alert::send_now(&cfg, &store, "back").unwrap();
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert!(sent()[8].contains("\nyoutube: Failed ("));
+
+        // The arguments are part of what was allowed: another profile may
+        // read another keychain item.
+        let mut other = cfg.clone();
+        other
+            .set(
+                "alert_command",
+                &format!("{}, send, elsewhere", tool.display()),
+            )
+            .unwrap();
+        assert_eq!(
+            crate::alert::status(&other, &store).unwrap()["ready"],
+            false
+        );
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
+
+        // A new channel has been told nothing: once allowed, it hears of
+        // the stop still in effect.
+        assert_eq!(
+            crate::alert::status(&other, &store).unwrap()["told_stopped"],
+            serde_json::json!({})
+        );
+        crate::alert::send_now(&other, &store, "moved").unwrap();
+        assert!(
+            run(&other, &mut store, &scheduled)
+                .unwrap()
+                .alert
+                .unwrap()
+                .sent
+        );
+        let m = sent().pop().unwrap();
+        assert!(
+            m.starts_with("send elsewhere|creator-portal, scheduled snapshot"),
+            "{m}"
+        );
+        assert!(m.contains("\nyoutube: Failed ("), "{m}");
+        assert!(run(&other, &mut store, &scheduled).unwrap().alert.is_none());
     }
 }

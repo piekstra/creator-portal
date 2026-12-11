@@ -4,13 +4,14 @@
 
 | What | Where |
 |---|---|
-| Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list | `~/.config/creator-portal/config.json` |
+| Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list, the alert command | `~/.config/creator-portal/config.json` |
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
 | Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
 | When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
+| Which platforms the alerts last told stopped and in which state, the alert command that told them, and the last attempt (its hour, platform names, whether it was sent and why not) | `alerts-told.json` in the data directory |
 | The scheduled job's log | `logs/` in the data directory |
 
 The data directory is `~/Library/Application Support/creator-portal` on
@@ -80,6 +81,24 @@ Nothing is uploaded unless you set it up (README, "On your phone").
   share that storage, so publish nothing there that you do not trust.
 - **The hourly upload** raises no Keychain dialog: where it would need one,
   it stops.
+
+## Alerts
+
+Nothing is sent unless you set `alert_command` (README, "Alerts").
+
+- **What leaves your computer.** A scheduled run with news, a platform
+  that stopped or reads again since the alerts last told, passes one
+  message to the program you name, as its last argument: the run's hour,
+  and each such platform's name and state, the hour a stop began, and up
+  to 300 characters of the platform tool's own message, which can hold an
+  error's words or a path on this computer. Where it goes from there, a
+  Slack channel say, is that program's doing.
+- **When.** Only from a scheduled run, and at most once per run. A run at
+  the screen sends nothing.
+- **No dialog.** The command is called only as it last ran at the screen
+  with `creator-portal alert`: the same binary, by path and code
+  signature, and the same arguments. A call that runs out of time (30
+  seconds) loses that permission.
 
 ## Replies
 

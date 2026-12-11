@@ -116,6 +116,11 @@ pub struct Config {
     /// when asked at the screen) and design tunes (offline). Default `pixoo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixoo: Option<String>,
+    /// The program, then its arguments, that a scheduled snapshot runs to
+    /// say a platform stopped being read or reads again; the message is
+    /// added as the last argument (`alert.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alert_command: Vec<String>,
     /// The folder on the owner's Google Drive the phone copy goes to
     /// (`gdrive:<profile>/<folder id>`), used only by `publish`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,7 +138,7 @@ pub const META_EVERY: u32 = 6;
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
                         port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
-                        pixoo, phone_drive";
+                        pixoo, phone_drive, alert_command";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -226,13 +231,18 @@ impl Config {
                 }
                 self.phone_drive = text(value);
             }
-            "flow_tool" => {
-                self.flow_tool = value
+            "flow_tool" | "alert_command" => {
+                let items = value
                     .split(',')
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .map(str::to_string)
-                    .collect()
+                    .collect();
+                if key == "flow_tool" {
+                    self.flow_tool = items
+                } else {
+                    self.alert_command = items
+                }
             }
             "watcher_log" => self.watcher_log = text(value),
             "watcher_state" => self.watcher_state = text(value),
@@ -370,6 +380,16 @@ mod tests {
         }
         c.set("read_every", "").unwrap();
         assert!(c.read_every.is_empty());
+    }
+
+    #[test]
+    fn the_alert_command_is_a_program_then_its_arguments() {
+        let mut c = Config::default();
+        c.set("alert_command", "notify, send , alerts,").unwrap();
+        assert_eq!(c.alert_command, ["notify", "send", "alerts"]);
+        assert!(c.flow_tool.is_empty());
+        c.set("alert_command", "").unwrap();
+        assert!(c.alert_command.is_empty());
     }
 
     #[test]

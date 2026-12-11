@@ -13,6 +13,7 @@ why it is built this way; read it first.
 | `src/platforms.rs` | One platform: `info` probe, the profile check, reads, the reply call, and the read-only adapter for `pixoo community`'s own documents |
 | `src/store.rs` | The SQLite store: migrations, backups, runs, posts, counts, accounts, holds, links, reply attempts |
 | `src/snapshot.rs` | One hourly snapshot and the rules that keep a scheduled run from raising a dialog |
+| `src/alert.rs` | A scheduled run's stops and returns, sent once through the configured alert tool |
 | `src/import.rs` | A watcher's counts log into the store |
 | `src/plan.rs` | `calendar.yaml` and publish ledgers; joining posts to designs |
 | `src/views.rs` | The documents each view shows |
@@ -44,8 +45,9 @@ why it is built this way; read it first.
   old reading as current.
 - **Unattended runs raise no dialog.** A scheduled run never calls a tool
   binary that has not run at the screen, and holds a platform whose call
-  timed out (`snapshot.rs`). Keep it that way. Do not add a retry loop
-  around a tool call.
+  timed out (`snapshot.rs`). The alert tool is held to the same rules
+  (`alert.rs`). Keep it that way. Do not add a retry loop around a tool
+  call.
 - **The phone copy is the owner's own numbers.** It holds no comment, no
   name or id of anyone else, and nothing about this computer (a path, an
   error's words). Making it calls no platform tool. No data goes in this
