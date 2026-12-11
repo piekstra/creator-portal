@@ -220,16 +220,139 @@ fn keep_told(store: &Store, k: &Kept) -> Result<(), CliError> {
     )
 }
 
-/// Run the alert tool once with `text` last. The error says why it
-/// failed, and whether it ran out of time.
-fn call(path: &Path, lead: &[String], text: &str) -> Result<(), (String, bool)> {
+/// The most platforms one message gives a card; the text names them all.
+const MAX_CARDS: usize = 10;
+
+/// How a platform's name reads in a card's header.
+fn display_name(platform: &str) -> String {
+    match platform {
+        "divoom" => "Divoom".into(),
+        "instagram" => "Instagram".into(),
+        "facebook" => "Facebook".into(),
+        "threads" => "Threads".into(),
+        "tiktok" => "TikTok".into(),
+        "youtube" => "YouTube".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Text from elsewhere, safe in Slack's mrkdwn.
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// An hour as Slack shows a date: in each reader's own time zone, with the
+/// hour as given where a client cannot.
+fn slack_date(hour: &str) -> String {
+    match hour.parse::<jiff::Timestamp>() {
+        Ok(t) => format!(
+            "<!date^{}^{{date_short_pretty}} at {{time}}|{hour}>",
+            t.as_second()
+        ),
+        Err(_) => escape(hour),
+    }
+}
+
+fn header(text: &str) -> Value {
+    json!({"type": "header", "text": {"type": "plain_text", "text": text, "emoji": true}})
+}
+
+fn mrkdwn(text: String) -> Value {
+    json!({"type": "mrkdwn", "text": text})
+}
+
+/// The alert as Slack Block Kit: a card per platform, a header saying it
+/// stopped or reads again, its state and since when, and the tool's
+/// message; then the snapshot's hour.
+pub fn blocks(hour: &str, events: &[Event]) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    for (i, e) in events.iter().take(MAX_CARDS).enumerate() {
+        if i > 0 {
+            out.push(json!({"type": "divider"}));
+        }
+        let name = display_name(&e.platform);
+        if e.state == "ok" {
+            out.push(header(&format!("Creator portal: {name} reads again")));
+            continue;
+        }
+        out.push(header(&format!("Creator portal: {name} stopped")));
+        let since = e.since.as_deref().unwrap_or(hour);
+        out.push(json!({"type": "section", "fields": [
+            mrkdwn(format!("*State*\n{}", label(&e.state))),
+            mrkdwn(format!("*Since*\n{}", slack_date(since))),
+        ]}));
+        if let Some(d) = &e.detail {
+            let clipped: String = d.chars().take(DETAIL_CHARS).collect();
+            let more = if clipped.len() < d.len() { "…" } else { "" };
+            out.push(json!({"type": "section",
+                "text": mrkdwn(format!("*Tool's message*\n{}{more}", escape(&clipped)))}));
+        }
+    }
+    if events.len() > MAX_CARDS {
+        let rest: Vec<String> = events[MAX_CARDS..]
+            .iter()
+            .map(|e| format!("{} ({})", display_name(&e.platform), label(&e.state)))
+            .collect();
+        out.push(json!({"type": "section",
+            "text": mrkdwn(format!("*Also*\n{}", escape(&rest.join(", "))))}));
+    }
+    out.push(json!({"type": "context", "elements": [
+        mrkdwn(format!("Scheduled snapshot of {}", slack_date(hour))),
+    ]}));
+    Value::Array(out)
+}
+
+/// The card `creator-portal alert` sends.
+fn test_blocks(text: &str) -> Value {
+    json!([
+        header("Creator portal: alerts reach this channel"),
+        {"type": "section", "text": mrkdwn(escape(text))},
+        {"type": "context", "elements": [mrkdwn("Sent by `creator-portal alert`".into())]},
+    ])
+}
+
+/// Run the alert tool once with `text` last, and `blocks`, when given, as
+/// its standard input through a file in `dir` removed afterwards. The
+/// error says why it failed, and whether it ran out of time.
+fn call(
+    path: &Path,
+    lead: &[String],
+    text: &str,
+    blocks: Option<&Value>,
+    dir: &Path,
+) -> Result<(), (String, bool)> {
     let mut args = lead.to_vec();
     args.push(text.to_string());
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    match runner::run_raw(path, &args, ALERT_TIMEOUT) {
+    let input = dir.join(format!(".alert-blocks-{}.json", std::process::id()));
+    let stdin = match blocks {
+        None => std::process::Stdio::null(),
+        Some(b) => {
+            let opened =
+                std::fs::write(&input, b.to_string()).and_then(|_| std::fs::File::open(&input));
+            match opened {
+                Ok(f) => f.into(),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&input);
+                    let why = format!(
+                        "the blocks could not be written to {}: {e}",
+                        input.display()
+                    );
+                    return Err((why, false));
+                }
+            }
+        }
+    };
+    let ran = runner::run_raw_from(path, &args, stdin, ALERT_TIMEOUT);
+    if blocks.is_some() {
+        let _ = std::fs::remove_file(&input);
+    }
+    match ran {
         Raw::Exited { code: Some(0), .. } => Ok(()),
         Raw::Exited {
             code,
@@ -282,7 +405,13 @@ pub fn after_run(
     }
     let mut notes: Vec<String> = unreadable.into_iter().collect();
     let sent = match unattended(cfg, store) {
-        Ok(Some(path)) => match call(&path, &cfg.alert_command[1..], &message(hour, &news)) {
+        Ok(Some(path)) => match call(
+            &path,
+            &cfg.alert_command[1..],
+            &message(hour, &news),
+            cfg.alert_blocks.then(|| blocks(hour, &news)).as_ref(),
+            &store.dir,
+        ) {
             Ok(()) => true,
             Err((why, timed_out)) => {
                 notes.push(why);
@@ -352,7 +481,9 @@ pub fn send_now(cfg: &Config, store: &Store, text: &str) -> Result<PathBuf, CliE
     };
     let path = runner::resolve(program)
         .ok_or_else(|| CliError::NotFound(format!("{program} is not installed")))?;
-    call(&path, lead, text).map_err(|(why, _)| CliError::Upstream(why))?;
+    let card = cfg.alert_blocks.then(|| test_blocks(text));
+    call(&path, lead, text, card.as_ref(), &store.dir)
+        .map_err(|(why, _)| CliError::Upstream(why))?;
     store.accept_binary(
         BINARY_KEY,
         &approved_as(&path, lead),
@@ -426,6 +557,84 @@ mod tests {
         );
         assert_eq!(got[0].detail.as_deref(), Some("the service answered 503"));
         assert_eq!(got[1].detail, None, "reading again needs no detail");
+    }
+
+    #[test]
+    fn a_card_per_platform_with_its_state_since_when_and_the_tool_s_words() {
+        let hour = "2026-01-01T00:00:00Z";
+        let secs = |h: &str| h.parse::<jiff::Timestamp>().unwrap().as_second();
+        let b = blocks(
+            hour,
+            &[
+                Event {
+                    platform: "instagram".into(),
+                    state: "blocked".into(),
+                    since: Some("2025-12-31T21:00:00Z".into()),
+                    detail: Some("code <200> & more".into()),
+                },
+                Event {
+                    platform: "tiktok".into(),
+                    state: "ok".into(),
+                    since: None,
+                    detail: None,
+                },
+            ],
+        );
+        let types: Vec<&str> = b
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            ["header", "section", "section", "divider", "header", "context"]
+        );
+        assert_eq!(b[0]["text"]["text"], "Creator portal: Instagram stopped");
+        assert_eq!(b[1]["fields"][0]["text"], "*State*\nApp blocked");
+        assert_eq!(
+            b[1]["fields"][1]["text"],
+            format!(
+                "*Since*\n<!date^{}^{{date_short_pretty}} at {{time}}|2025-12-31T21:00:00Z>",
+                // Three hours before the hour.
+                secs(hour) - 3 * 3600
+            )
+        );
+        assert_eq!(
+            b[2]["text"]["text"],
+            "*Tool's message*\ncode &lt;200&gt; &amp; more"
+        );
+        assert_eq!(b[4]["text"]["text"], "Creator portal: TikTok reads again");
+        assert_eq!(
+            b[5]["elements"][0]["text"],
+            format!(
+                "Scheduled snapshot of <!date^{}^{{date_short_pretty}} at {{time}}|{hour}>",
+                secs(hour)
+            )
+        );
+    }
+
+    #[test]
+    fn many_platforms_beyond_the_cards_are_named_together() {
+        let many: Vec<Event> = (0..MAX_CARDS + 2)
+            .map(|i| Event {
+                platform: format!("example{i}"),
+                state: "failed".into(),
+                since: None,
+                detail: None,
+            })
+            .collect();
+        let b = blocks("2026-01-01T00:00:00Z", &many);
+        let b = b.as_array().unwrap();
+        assert!(b.len() <= 50, "Slack takes at most 50 blocks: {}", b.len());
+        assert_eq!(
+            b[b.len() - 2]["text"]["text"],
+            format!(
+                "*Also*\nexample{} (Failed), example{} (Failed)",
+                MAX_CARDS,
+                MAX_CARDS + 1
+            )
+        );
     }
 
     #[test]

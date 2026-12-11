@@ -131,9 +131,16 @@ pub enum Raw {
 /// that would prompt sees no terminal and refuses (exit 6) instead of
 /// waiting for an answer nobody gives.
 pub fn run_raw(program: &Path, args: &[String], timeout: Duration) -> Raw {
+    run_raw_from(program, args, Stdio::null(), timeout)
+}
+
+/// [`run_raw`] with `stdin` as the program's standard input. Give it a
+/// file, not a pipe the portal writes: a write to a program that has
+/// already exited would end the portal with SIGPIPE.
+pub fn run_raw_from(program: &Path, args: &[String], stdin: Stdio, timeout: Duration) -> Raw {
     let mut child = match Command::new(program)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("NO_COLOR", "1")

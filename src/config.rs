@@ -121,6 +121,10 @@ pub struct Config {
     /// added as the last argument (`alert.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alert_command: Vec<String>,
+    /// Also give the alert to that command's standard input as a Slack
+    /// Block Kit array, for `slck … --blocks-stdin`: a card per platform.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alert_blocks: bool,
     /// The folder on the owner's Google Drive the phone copy goes to
     /// (`gdrive:<profile>/<folder id>`), used only by `publish`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,7 +142,7 @@ pub const META_EVERY: u32 = 6;
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
                         port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
-                        pixoo, phone_drive, alert_command";
+                        pixoo, phone_drive, alert_command, alert_blocks";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -277,6 +281,17 @@ impl Config {
                 }
                 self.read_every = every;
             }
+            "alert_blocks" => {
+                self.alert_blocks = match value {
+                    "on" | "true" | "yes" => true,
+                    "off" | "false" | "no" | "" => false,
+                    v => {
+                        return Err(CliError::Usage(format!(
+                            "alert_blocks is on or off, not {v}"
+                        )))
+                    }
+                }
+            }
             "post_limit" => {
                 self.post_limit = match value {
                     "" => None,
@@ -380,6 +395,16 @@ mod tests {
         }
         c.set("read_every", "").unwrap();
         assert!(c.read_every.is_empty());
+    }
+
+    #[test]
+    fn alert_blocks_is_on_or_off() {
+        let mut c = Config::default();
+        c.set("alert_blocks", "on").unwrap();
+        assert!(c.alert_blocks);
+        c.set("alert_blocks", "").unwrap();
+        assert!(!c.alert_blocks);
+        assert!(c.set("alert_blocks", "maybe").is_err());
     }
 
     #[test]
