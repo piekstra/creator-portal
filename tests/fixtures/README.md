@@ -2,7 +2,8 @@
 
 Invented documents in the shapes the portal reads: `pixoo community`'s own
 `pixoo-community-*` documents (read until pixoo ships `social/v1`), a plan
-calendar in the shape pixoo-studio's plan tool writes, and a publish ledger.
+calendar in the shape pixoo-studio's plan tool writes, and publish ledgers:
+the gallery's (`ledger.json`) and the posting job's (`ledger-social.json`).
 Every name, id, title and time is a dummy (`Commenter A`, ids `9000NN` and
 `1000000NN`, `group1/M00/00/00/dummyN`); none was captured from an account.
 

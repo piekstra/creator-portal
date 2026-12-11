@@ -233,14 +233,12 @@ pub fn posts(store: &Store, rec: &Records) -> Result<Vec<PostRow>, CliError> {
         })
         .map_err(sql)?;
     let mut posts: Vec<PostRow> = rows.collect::<Result<_, _>>().map_err(sql)?;
-    let urls: HashMap<(String, String), String> = posts
-        .iter()
-        .filter_map(|p| {
-            p.url
-                .clone()
-                .map(|u| ((p.platform.clone(), u), p.id.clone()))
-        })
-        .collect();
+    let mut urls = plan::Addresses::default();
+    for p in &posts {
+        if let Some(url) = &p.url {
+            urls.add(&p.platform, url, &p.id);
+        }
+    }
     let joins = plan::joins(
         &rec.links,
         &rec.suggested_links,
@@ -340,7 +338,7 @@ pub fn content(store: &Store, rec: &Records) -> Result<Content, CliError> {
         let d = designs
             .entry(l.design.clone())
             .or_insert_with(|| design(&l.design));
-        if d.title == d.slug && l.variant == "art" {
+        if d.title == d.slug && l.variant.as_deref() == Some("art") {
             if let Some(t) = &l.title {
                 d.title = t.clone();
             }
@@ -1098,6 +1096,32 @@ mod tests {
             c.unjoined.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             ["900009"]
         );
+    }
+
+    #[test]
+    fn a_reel_joins_the_ledger_that_knows_it_by_another_id() {
+        let (_d, mut store, mut rec) = setup();
+        let mut reel = Post::new(platform::FACEBOOK, "900040_900051");
+        reel.url = Some("https://www.social.example/reel/900041/".into());
+        let at = ("2026-12-10T07:00:00Z", "2026-12-10T07:07:00Z");
+        store.store_posts(&[reel], at.0, at.1).unwrap();
+        let reel_of = |store: &Store, rec: &Records| {
+            let mut all = posts(store, rec).unwrap().into_iter();
+            all.find(|p| p.id == "900040_900051").unwrap()
+        };
+        assert_eq!(reel_of(&store, &rec).design, None);
+
+        let cfg = LedgerCfg {
+            path: String::new(),
+            platform: "facebook".into(),
+            id_key: "post_id".into(),
+        };
+        let social = serde_json::from_str(&fixture("ledger-social.json")).unwrap();
+        rec.ledger.extend(plan::ledger_posts(&social, &cfg));
+        let p = reel_of(&store, &rec);
+        assert_eq!(p.design.as_deref(), Some("example-lantern"));
+        assert_eq!(p.joined_by.as_deref(), Some("ledger"));
+        assert_eq!(p.variant, None);
     }
 
     #[test]
