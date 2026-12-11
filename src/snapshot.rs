@@ -697,6 +697,80 @@ esac"#
     }
 
     #[test]
+    fn with_alert_blocks_the_tool_also_gets_a_card_on_its_standard_input() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(
+            d.path(),
+            "yt",
+            &format!(
+                "[ \"$1\" != info ] && {{ echo '{{\"error\":{{\"code\":\"upstream\",\"message\":\"the service answered 503\"}}}}'; exit 5; }}\n{SOCIAL}"
+            ),
+        );
+        let tool = fake_cli(
+            d.path(),
+            "notify",
+            r#"cat > "$0.stdin"
+for a; do last=$a; done
+printf '%s' "$last" > "$0.text""#,
+        );
+        let read = |ext: &str| {
+            std::fs::read_to_string(format!("{}.{ext}", tool.display())).unwrap_or_default()
+        };
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        cfg.set(
+            "alert_command",
+            &format!("{}, --blocks-stdin", tool.display()),
+        )
+        .unwrap();
+        cfg.set("alert_blocks", "on").unwrap();
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        store
+            .accept_binary(
+                "youtube",
+                &yt.display().to_string(),
+                runner::cdhash(&yt).as_deref(),
+            )
+            .unwrap();
+
+        crate::alert::send_now(&cfg, &store, "a test").unwrap();
+        let card: serde_json::Value = serde_json::from_str(&read("stdin")).unwrap();
+        assert_eq!(
+            card[0]["text"]["text"],
+            "Creator portal: alerts reach this channel"
+        );
+        assert_eq!(read("text"), "a test");
+
+        let r = run(
+            &cfg,
+            &mut store,
+            &Options {
+                scheduled: true,
+                again: true,
+                only: vec![],
+            },
+        )
+        .unwrap();
+        assert!(r.alert.unwrap().sent);
+        let card: serde_json::Value = serde_json::from_str(&read("stdin")).unwrap();
+        assert_eq!(card[0]["text"]["text"], "Creator portal: YouTube stopped");
+        assert_eq!(card[1]["fields"][0]["text"], "*State*\nFailed");
+        assert!(
+            read("text").contains("\nyoutube: Failed ("),
+            "the text stays the fallback"
+        );
+        let left: Vec<String> = std::fs::read_dir(&store.dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".alert-blocks"))
+            .collect();
+        assert!(left.is_empty(), "the blocks file is removed: {left:?}");
+    }
+
+    #[test]
     fn a_scheduled_run_sends_a_stop_and_a_return_once_through_the_alert_tool() {
         let d = tempfile::tempdir().unwrap();
         // A platform that fails while `<it>.down` exists.

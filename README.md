@@ -146,6 +146,15 @@ program and its arguments, and the portal adds the message as the last
 argument. For Slack through `slck`, that is
 `creator-portal config set alert_command slck,--profile,<profile>,messages,send,<channel id>`.
 
+For Slack cards, add `--blocks-stdin,--no-unfurl` to that command and
+`creator-portal config set alert_blocks on`. The portal then also gives
+the command the alert as Block Kit JSON on its standard input. Each
+platform gets a card: a header saying it stopped or reads again, its state
+and since when, and the tool's message. A context line gives the
+snapshot's hour, and Slack shows both times in each reader's own time
+zone. The text stays the notification's fallback, and goes alone if the
+card cannot be written to the data directory.
+
 - One message per scheduled run that has news, naming each platform in
   the words the portal's pages use (App blocked, Sign-in needs renewing,
   Held for you, Failed and so on) with the tool's own message, and the
@@ -400,6 +409,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
 | `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
+| `alert_blocks` | `on` to also give that tool the alert as Slack Block Kit cards on its standard input, for `slck … --blocks-stdin` (default `off`) |
 | `pixoo` | The Pixoo tool (default `pixoo`): `playlist list`/`show` for the account's lists, only with `playlists refresh --live`, and `tune render` for tunes, which needs no sign-in |
 | `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them, and `publish` puts a 64 by 64 copy of each GIF in the phone copy |
 

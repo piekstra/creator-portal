@@ -789,16 +789,19 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 "creator-portal: a test. Scheduled snapshots say here when they stop reading a platform."
                     .into()
             });
-            let path = alert::send_now(&cfg, &store, &text)?;
+            let (path, skipped) = alert::send_now(&cfg, &store, &text)?;
             output::emit(
                 json_mode,
                 "creator-portal-alert",
-                json!({"sent": true, "program": path.display().to_string()}),
+                json!({"sent": true, "program": path.display().to_string(), "note": skipped}),
                 |_| {
                     println!(
                         "sent through {}; scheduled snapshots send their alerts through it",
                         path.display()
                     );
+                    if let Some(n) = &skipped {
+                        eprintln!("warning: {n}");
+                    }
                 },
             );
             Ok(())
