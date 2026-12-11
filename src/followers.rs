@@ -45,6 +45,11 @@ const SENT_SCHEMA: &str = "creator-portal-followers-sent/v1";
 /// and a send at the screen never both send the day's card.
 const LOCK: &str = "followers-card";
 
+/// How long a scheduled run waits for that lock. Not zero: a child process
+/// forked at that moment holds a copy of the lock's descriptor until it
+/// execs, so a lock just released can look taken for a moment.
+const RUN_LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// How far past a day (or a week) before the latest reading an earlier one
 /// may be, beyond the platform's own pace.
 const GRACE_HOURS: i64 = 2;
@@ -141,9 +146,17 @@ pub fn changed(rows: &[Row]) -> bool {
     rows.iter().any(|r| r.day.is_some_and(|d| d != 0))
 }
 
+/// What a count or change not known reads as in the text. The table has
+/// its own, [`TABLE_DASH`].
+const DASH: &str = "—";
+
+/// The table's dash: plain ASCII, one column wide in any code font. Slack's
+/// draws an em dash wider, which shifts every row that has one.
+const TABLE_DASH: &str = "-";
+
 fn count(n: Option<i64>) -> String {
     let Some(n) = n else {
-        return "—".into();
+        return DASH.into();
     };
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
@@ -162,28 +175,69 @@ fn count(n: Option<i64>) -> String {
 
 fn change(n: Option<i64>) -> String {
     match n {
-        None => "—".into(),
+        None => DASH.into(),
         Some(n) if n > 0 => format!("+{}", count(Some(n))),
         Some(n) => count(Some(n)),
     }
 }
 
-/// The rows as a table in a fixed-width font, narrow enough for a phone.
+/// The rows as a table in a fixed-width font: plain ASCII only, so every
+/// character is one column in Slack's code font too, each column as wide as
+/// its widest cell, two spaces apart, the platform left-aligned and the
+/// numbers right-aligned. Six platforms with counts under 100,000 come to
+/// 31 columns: narrow enough that it should fit a phone's code block
+/// without wrapping.
 pub fn table(rows: &[Row]) -> String {
-    let mut lines = vec![format!(
-        "{:<10} {:>10} {:>7} {:>7}",
-        "Platform", "Followers", "1 day", "7 days"
-    )];
+    let ascii = |s: String| -> String {
+        if s == DASH {
+            TABLE_DASH.into()
+        } else {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_graphic() || c == ' ' {
+                        c
+                    } else {
+                        '?'
+                    }
+                })
+                .collect()
+        }
+    };
+    // "Count", not "Followers": the card's header names them, and each
+    // column saved makes a wrap on a narrow screen less likely.
+    let mut cells: Vec<[String; 4]> =
+        vec![["Platform", "Count", "1 day", "7 days"].map(String::from)];
     for r in rows {
-        lines.push(format!(
-            "{:<10} {:>10} {:>7} {:>7}",
-            alert::display_name(&r.platform),
-            count(r.followers),
-            change(r.day),
-            change(r.week)
-        ));
+        cells.push(
+            [
+                alert::display_name(&r.platform),
+                count(r.followers),
+                change(r.day),
+                change(r.week),
+            ]
+            .map(ascii),
+        );
     }
-    lines.join("\n")
+    let width: Vec<usize> = (0..4)
+        .map(|i| cells.iter().map(|c| c[i].len()).max().unwrap_or(0))
+        .collect();
+    cells
+        .iter()
+        .map(|c| {
+            format!(
+                "{:<w0$}  {:>w1$}  {:>w2$}  {:>w3$}",
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                w0 = width[0],
+                w1 = width[1],
+                w2 = width[2],
+                w3 = width[3]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn and_list(xs: &[String]) -> String {
@@ -333,14 +387,24 @@ fn due(cfg: &Config, now: &jiff::Zoned) -> bool {
 /// its hour has come and `followers_command` is set. Never an error: what
 /// went wrong is in the result.
 pub fn after_run(cfg: &Config, store: &Store, now: &jiff::Zoned) -> Option<Sent> {
+    after_run_waiting(cfg, store, now, RUN_LOCK_WAIT)
+}
+
+/// [`after_run`], waiting up to `wait` for the card's lock.
+fn after_run_waiting(
+    cfg: &Config,
+    store: &Store,
+    now: &jiff::Zoned,
+    wait: Duration,
+) -> Option<Sent> {
     let cmd = &cfg.followers_command;
     if cmd.is_empty() || !due(cfg, now) {
         return None;
     }
     let day = now.date().to_string();
-    // Taken: a send at the screen, or another run, is sending it now; if
-    // that does not mark the day, the next scheduled run tries.
-    let _lock = match FileLock::acquire(&store.dir, LOCK, Duration::ZERO) {
+    // Still taken: a send at the screen, or another run, is sending it now;
+    // if that does not mark the day, the next scheduled run tries.
+    let _lock = match FileLock::acquire(&store.dir, LOCK, wait) {
         Ok(Some(l)) => l,
         Ok(None) => return None,
         Err(e) => {
@@ -550,10 +614,17 @@ mod tests {
         let rows = report(&Config::default(), &store(d.path())).unwrap();
         let t = table(&rows);
         let lines: Vec<&str> = t.lines().collect();
-        assert_eq!(lines[0], "Platform    Followers   1 day  7 days");
-        assert_eq!(lines[1], "Divoom          1,000      +3     +12");
-        assert_eq!(lines[3], "Facebook            —       —       —");
-        assert!(lines.iter().all(|l| l.chars().count() < 70));
+        assert_eq!(lines[0], "Platform   Count  1 day  7 days");
+        assert_eq!(lines[1], "Divoom     1,000     +3     +12");
+        assert_eq!(lines[3], "Facebook       -      -       -");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.is_ascii() && l.len() == lines[0].len()),
+            "plain ASCII, every row as wide as the header: {t}"
+        );
+        assert_eq!(lines[0].len(), 31);
+        assert!(text(&rows).contains("7 days —"), "the text keeps its dash");
         let b = blocks(&rows);
         assert_eq!(b[0]["text"]["text"], "Followers today");
         assert!(b[1]["text"]["text"]
@@ -617,7 +688,9 @@ mod tests {
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::UTC);
         send_now(&cfg, &s, &report(&cfg, &s).unwrap(), &noon).unwrap();
-        let held = FileLock::acquire(&s.dir, LOCK, Duration::ZERO)
+        // A wait, though the lock is free: a child another test forks can
+        // hold the descriptor send_now just closed for a moment.
+        let held = FileLock::acquire(&s.dir, LOCK, Duration::from_secs(1))
             .unwrap()
             .unwrap();
         let evening = "2026-01-10T20:07:00Z"
@@ -625,11 +698,37 @@ mod tests {
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::UTC);
         assert!(
-            after_run(&cfg, &s, &evening).is_none(),
+            after_run_waiting(&cfg, &s, &evening, Duration::from_millis(200)).is_none(),
             "another is sending"
         );
         drop(held);
         assert!(after_run(&cfg, &s, &evening).unwrap().sent);
+    }
+
+    #[test]
+    fn wide_numbers_widen_their_column_and_keep_it_aligned() {
+        let row = |platform: &str, followers, day, week| Row {
+            platform: platform.into(),
+            followers,
+            at: None,
+            day,
+            week,
+            read_every: 1,
+        };
+        let t = table(&[
+            row("divoom", Some(1_234_567), Some(-12_345), None),
+            row("tiktok", None, Some(4), Some(0)),
+            row("caf\u{e9}", Some(1), None, None),
+        ]);
+        let lines: Vec<&str> = t.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.is_ascii() && l.len() == lines[0].len()),
+            "{t}"
+        );
+        assert_eq!(lines[1], "Divoom    1,234,567  -12,345       -");
+        assert!(lines[3].starts_with("caf? "), "{t}");
     }
 
     #[test]

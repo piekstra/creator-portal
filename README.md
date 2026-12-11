@@ -190,14 +190,18 @@ another channel say, and add `--blocks-stdin,--no-unfurl` and
 `creator-portal config set followers_blocks on` for a Slack card.
 `creator-portal followers` prints the same table and sends nothing.
 
-| Platform | Followers | 1 day | 7 days |
+| Platform | Count | 1 day | 7 days |
 |---|---|---|---|
-| Each configured platform | At its latest reading | Against the newest reading a day before that one | Against the newest reading 7 days before it |
+| Each configured platform | Followers at its latest reading | Against the newest reading a day before that one | Against the newest reading 7 days before it |
 
 - A change compares two readings the store holds. The earlier one is no
   more than the platform's pace plus 2 hours older than a day (or 7) before
   the latest. When there is none, or a count was not reported, the change
   is a dash, never 0, and nothing is filled in.
+- The table keeps to plain ASCII, its dash a `-`, so each character takes
+  one column in Slack's code font too. Each column is as wide as its widest
+  cell. With counts under 100,000, six platforms come to 31 columns, narrow
+  enough that the table should fit a phone's code block without wrapping.
 - Under the table, when each platform was last read (in each reader's own
   time zone on Slack), and which platforms are read every few hours.
 - It goes from the first scheduled run at or after `followers_hour`, local
