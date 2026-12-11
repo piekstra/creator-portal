@@ -26,6 +26,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # pk-cli-drive keeps its sign-in in the system's keyring: on Linux, D-Bus.
+      - name: Install the D-Bus headers
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
 

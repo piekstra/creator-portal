@@ -8,6 +8,8 @@
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
 | Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
+| When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
+| If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
 | The scheduled job's log | `logs/` in the data directory |
 
@@ -54,6 +56,30 @@ its own sign-in, in its own keychain item or vault.
 The secret protects against other web pages in the same browser, not
 against other programs running as you. Anything running under your
 account can read the page and the store, as it can any file of yours.
+
+## The phone copy
+
+Nothing is uploaded unless you set it up (README, "On your phone").
+
+- **What leaves your computer.** One gzipped JSON file, to your own Google
+  Drive: your designs, posts and plan, the counts each platform reported
+  with their times, each platform's state, how many comments wait, and the
+  art at 64 by 64 pixels. It holds no comment, no name or id of a person who
+  commented or follows you, and no path or error text of your computer.
+- **What the sign-in can reach.** `drive.file`: the files this app made.
+  Not the rest of your Drive.
+- **The page** at `piekstra.github.io/creator-portal/` is fixed files built
+  from this public repository, with no data, no third-party script, and a
+  Content-Security-Policy that lets it contact only itself and
+  `www.googleapis.com`. The policy is in the page, since Pages sets no
+  headers, so it cannot forbid framing; the page does not run inside
+  another.
+- **On the phone**, the sign-in lasts an hour and is kept in the tab's
+  session storage; the account's address is kept so that Google need not
+  ask for it. The copy is not stored. Other pages at `piekstra.github.io`
+  share that storage, so publish nothing there that you do not trust.
+- **The hourly upload** raises no Keychain dialog: where it would need one,
+  it stops.
 
 ## Replies
 

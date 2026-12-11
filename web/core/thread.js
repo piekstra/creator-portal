@@ -5,7 +5,7 @@
 // it waits for the button. Names and comments are other people's words.
 
 import { h, icon, ICONS } from "./dom.js";
-import { api, WRITES } from "./api.js";
+import { api, PHONE, WRITES } from "./api.js";
 import { pname, ago, when, isNum, count, plural } from "./format.js";
 import { num, readAt, replyComposer } from "./ui.js";
 
@@ -66,6 +66,7 @@ function commentItem(p, c, focus) {
  * and mark, when the address names it.
  */
 export function threadSection(m, p, { comment = null } = {}) {
+  if (PHONE) return h("section", { class: "cp-thread", "aria-label": "Comments" }, h("h3", {}, "Comments"), h("p", { class: "cp-muted" }, "They stay on your Mac: open this post in the portal there to read them."));
   const key = `${p.platform}:${p.id}`;
   const said = h("p", { class: "cp-small cp-muted", role: "status" });
   const again = h("button", { type: "button", class: "cp-refresh" }, icon(ICONS.refresh), h("span", {}, "Read the comments"));
@@ -149,6 +150,6 @@ export function threadSection(m, p, { comment = null } = {}) {
 
 /** A link to one comment's place in its post's thread, or null when no stored post has that id. */
 export function threadLink(m, href, platform, post, comment, label = "Open the thread") {
-  if (!platform || !post || !m.post(platform, post)) return null;
+  if (PHONE || !platform || !post || !m.post(platform, post)) return null;
   return h("a", { class: "cp-thread-link", href: href({ view: "post", platform, id: post, comment }) }, label);
 }

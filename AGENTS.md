@@ -23,15 +23,18 @@ why it is built this way; read it first.
 | `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
 | `src/people.rs` | One post's comments and one platform's follower lists, read when asked and kept; everyone joined across them |
 | `src/kept.rs` | Copies kept as JSON files in the data directory: tagged with a schema, replaced whole |
-| `src/schedule.rs` | The launchd job |
+| `src/phone.rs`, `src/thumb.rs` | The phone's copy: one document from the store and files, and the art in it at 64 by 64 |
+| `src/publish.rs` | Uploading that copy to the owner's Drive (pk-cli-drive) |
+| `src/schedule.rs` | The launchd jobs |
 | `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares, the Playlists and People views, the comment thread and the player included), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
+| `site/` | The phone page, published to GitHub Pages: what `site/build.mjs` (`make site`) lays over `web/`. `core/api.js` stands in for `web/core/api.js` and exports every name it does |
 
 ## Rules that hold everywhere
 
 - **Library-specific data stays out of the code.** Plan, series, designs,
   ledgers and watcher files come from config paths.
 - **Platform calls go through the platform's tool.** The portal holds no
-  token, calls no platform API itself, and takes the per-platform lock for
+  platform token, calls no platform API itself, and takes the per-platform lock for
   every call it makes. (`pixoo tune render` is not such a call: it makes a
   sound file offline, with no account, network or Keychain.)
 - **Unreported is not zero.** A count a platform does not report is null in
@@ -43,6 +46,11 @@ why it is built this way; read it first.
   binary that has not run at the screen, and holds a platform whose call
   timed out (`snapshot.rs`). Keep it that way. Do not add a retry loop
   around a tool call.
+- **The phone copy is the owner's own numbers.** It holds no comment, no
+  name or id of anyone else, and nothing about this computer (a path, an
+  error's words). Making it calls no platform tool. No data goes in this
+  repository or in what Pages publishes, and the page runs no script but
+  its own.
 - **Replies are sent once.** A preview re-reads the thread and runs the
   tool's dry run. A send re-reads the thread under the lock and passes
   `--force` for exactly the previewed action. A send without a clear

@@ -6,6 +6,12 @@
 const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.getAttribute("content") || "";
 export const SECRET = meta("portal-secret");
 export const WRITES = meta("portal-writes") === "on";
+/** True in the phone's read-only copy, whose own api.js (site/core/api.js) stands in for this one. */
+export const PHONE = false;
+
+/** Where a design's art and a tune's sound are. */
+export const artUrl = (slug, variant = "art") => `/art/${encodeURIComponent(variant)}/${encodeURIComponent(slug)}`;
+export const tuneUrl = (id) => `/tune/${encodeURIComponent(id)}`;
 
 export class ApiError extends Error {
   constructor(message, state, status) {

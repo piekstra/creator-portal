@@ -4,13 +4,13 @@
 // other people's words are only ever text.
 
 import { h, append, icon as drawIcon, ICONS } from "../../core/dom.js";
-import { api, forget } from "../../core/api.js";
-import { href, go, tabOf } from "../../core/router.js";
+import { api, forget, PHONE } from "../../core/api.js";
+import { href, go, tabOf, VIEWS } from "../../core/router.js";
 import { PLATFORMS, METRICS, pname, pcolor, stateLabel, fmt, count, isNum, ago, when, hourLabel, cap, plural, isoDate, DASH, now } from "../../core/format.js";
 import { sum, oldest, latest, earliest, lineFor, followersFor, historyNote } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, legend } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
-import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts } from "../../core/ui.js";
+import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
 import { threadSection, threadLink } from "../../core/thread.js";
@@ -33,7 +33,7 @@ const NAV = [
   ["playlists", "Playlists", "list"],
   ["people", "People", "users"],
   ["inbox", "Inbox", "inbox"],
-];
+].filter(([id]) => VIEWS.includes(id));
 const SLOT = {
   out: ["Went out", "good", "check"],
   planned: ["Planned", "neutral", "clock"],
@@ -170,7 +170,7 @@ export function mount(root, ctx) {
     for (const [id, a] of navLinks) a.setAttribute("aria-current", id === tabOf(route) ? "page" : "false");
     mode.textContent = m.writes ? "Writes on" : "Read-only";
     mode.classList.toggle("g-mode-on", m.writes);
-    mode.title = m.writes ? "Started with --writes: replies and links can be sent from here" : "Started without --writes: replies and links are off";
+    mode.title = m.writes ? "Started with --writes: replies and links can be sent from here" : READ_ONLY;
     drawStrip();
   }
 
@@ -574,7 +574,7 @@ export function mount(root, ctx) {
         ),
         h("div", { class: "g-section-tools" }, seg, sug.length && m.writes ? linkAllButton(m, ctx.reload) : null),
       ),
-      m.writes ? null : h("div", { class: "g-note" }, icon("lock", 15), h("span", {}, "Read-only. Linking a post needs the portal started with "), h("code", {}, "serve --writes"), h("span", {}, ".")),
+      m.writes ? null : h("div", { class: "g-note" }, icon("lock", 15), h("span", {}, READ_ONLY)),
       grid,
       more,
     ]);
@@ -745,7 +745,7 @@ export function mount(root, ctx) {
             a?.suggested
               ? h("p", { class: "g-suggest-big" }, icon("sparkle", 14), "Its title is exactly the design ", h("a", { href: href({ view: "design", slug: a.slug }) }, m.titleOf(a.slug)), ". The art shown is that design's; the post is not linked until you confirm.")
               : h("p", { class: "g-muted" }, "No design has this title, and no ledger, calendar or link names this post."),
-            m.writes ? linkForm(m, p, ctx.reload) : h("div", { class: "g-note" }, icon("lock", 15), h("span", {}, "Read-only. Linking needs "), h("code", {}, "serve --writes"), h("span", {}, ".")),
+            m.writes ? linkForm(m, p, ctx.reload) : h("div", { class: "g-note" }, icon("lock", 15), h("span", {}, READ_ONLY)),
           ),
         ),
         h("h3", { class: "g-sheet-h" }, "The post"),
@@ -1160,6 +1160,10 @@ export function mount(root, ctx) {
   // ---- Inbox -------------------------------------------------------------------------
 
   function inbox(v, r, my) {
+    if (PHONE) {
+      v.append(pageHead("Inbox", "Comments that wait for an answer."), waitingCounts(m));
+      return { update() {} };
+    }
     const head = h("div");
     const body = h("div");
     v.append(head, body);

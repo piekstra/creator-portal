@@ -33,7 +33,7 @@ function render() {
 
 /** Swap the skin's stylesheet, waiting for the new one so nothing flashes unstyled. */
 function useStylesheet(id) {
-  const want = `/skins/${id}/skin.css`;
+  const want = `./skins/${id}/skin.css`;
   const old = document.getElementById("skin-css");
   if (old && old.getAttribute("href") === want) return Promise.resolve();
   const link = h("link", { rel: "stylesheet", href: want });

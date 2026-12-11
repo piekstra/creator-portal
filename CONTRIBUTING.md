@@ -2,7 +2,8 @@
 
 1. Read AGENTS.md: it lists the rules every change keeps.
 2. Branch from `main`.
-3. Make the change with its tests. Run `make verify`.
+3. Make the change with its tests. Run `make verify`. On Linux, building
+   needs `libdbus-1-dev` and `pkg-config` first.
 4. Open a pull request. CI runs the same checks, plus cargo-audit,
    cargo-deny, gitleaks and zizmor.
 

@@ -125,6 +125,8 @@
 .cp-data thead th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); font-weight: 500; z-index: 1; }
 .cp-data tbody th { font-weight: 400; }
 .cp-data .num { text-align: right; }
+.cp-waiting td, .cp-waiting .cp-read { white-space: normal; }
+.cp-waiting > p { margin-top: 12px; }
 .cp-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: .84em; color: var(--text); }
 .cp-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .cp-key-line { width: 14px; height: 2px; border-radius: 1px; }

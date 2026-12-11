@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://www.googleapis.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Creator portal: one creator's own dashboard of how their posts are doing, read-only, on their phone.">
+<meta name="google-client" content="{{GOOGLE_WEB_CLIENT_ID}}">
+<title>Creator portal</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="core/core.css">
+<link rel="stylesheet" href="phone.css">
+<script type="module" src="phone.js"></script>
+</head>
+<body>
+<main id="gate">
+<img class="ph-icon" src="icon.svg" alt="" width="64" height="64">
+<h1>Creator portal</h1>
+<p>One creator's dashboard of how their posts are doing on Divoom, Instagram, Facebook, Threads, TikTok and YouTube. The portal runs on their Mac. This page shows a read-only copy of it on their phone: the designs, the plan, and each count with the time it was read.</p>
+<p>The copy is one file in the creator's own Google Drive. Signing in lets this page read that file and no other, and it sends what it reads nowhere.</p>
+<button id="signin" type="button" disabled>Sign in with Google</button>
+<p id="said" role="status"></p>
+<noscript><p>Showing the copy needs JavaScript.</p></noscript>
+<p class="ph-links"><a href="privacy.html">Privacy policy</a> <a href="https://github.com/piekstra/creator-portal">About the project</a></p>
+</main>
+<div id="app"></div>
+</body>
+</html>

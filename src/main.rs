@@ -15,14 +15,17 @@ mod inbox;
 mod kept;
 mod paths;
 mod people;
+mod phone;
 mod plan;
 mod platforms;
 mod playlists;
+mod publish;
 mod runner;
 mod schedule;
 mod server;
 mod snapshot;
 mod store;
+mod thumb;
 mod views;
 mod watcher;
 
@@ -148,6 +151,10 @@ enum Command {
     /// The hourly snapshot job (launchd).
     #[command(subcommand)]
     Schedule(ScheduleCmd),
+    /// Make the read-only copy a phone shows and upload it to your Drive.
+    Publish(PublishArgs),
+    /// The Google sign-in and folder the phone copy is uploaded with.
+    Drive(pk_cli_drive::google::DriveArgs),
     /// Non-secret settings.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -242,6 +249,29 @@ struct ReplyArgs {
     /// Send without asking (required when not interactive).
     #[arg(long)]
     force: bool,
+}
+
+#[derive(clap::Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+struct PublishArgs {
+    #[command(subcommand)]
+    cmd: Option<PublishCmd>,
+    /// Write the copy to this file, and upload nothing.
+    #[arg(long, value_name = "FILE", conflicts_with = "scheduled")]
+    out: Option<std::path::PathBuf>,
+    /// The hourly job's run: anything that would raise a dialog is an
+    /// error, and no dialog is raised.
+    #[arg(long)]
+    scheduled: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum PublishCmd {
+    /// When the copy was last uploaded, and the hourly job.
+    Status,
+    /// The hourly upload (launchd), five minutes after the snapshot.
+    #[command(subcommand)]
+    Schedule(ScheduleCmd),
 }
 
 #[derive(Subcommand, Debug)]
@@ -389,7 +419,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let cfg = config::load(cfg_path)?;
             let store = open_store()?;
             let st = views::status(&cfg, &store)?;
-            let sched = schedule::status().ok();
+            let sched = schedule::status(&schedule::SNAPSHOT).ok();
             let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "platforms": st});
             output::emit(json_mode, "creator-portal-status", doc, |_| {
                 println!("data: {}", store.dir.display());
@@ -615,6 +645,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let data = paths::ensure_data_dir()?;
             Store::open(&data)?;
             let i = inbox::read(&cfg, &data, platforms);
+            let _ = inbox::keep_seen(&data, &i);
             output::emit(json_mode, "creator-portal-inbox", to_value(&i), |_| {
                 for p in i.platforms.iter().filter(|p| p.state != "ok") {
                     eprintln!(
@@ -708,17 +739,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             );
             Ok(())
         }
-        Command::Schedule(cmd) => {
-            let s = match cmd {
-                ScheduleCmd::Install => schedule::install(cfg_path)?,
-                ScheduleCmd::Remove => schedule::remove()?,
-                ScheduleCmd::Status => schedule::status()?,
-            };
-            output::emit(json_mode, "creator-portal-schedule", to_value(&s), |v| {
-                output::kv(v, 0)
-            });
-            Ok(())
-        }
+        Command::Schedule(cmd) => schedule_cmd(cli, &schedule::SNAPSHOT, cmd),
+        Command::Publish(a) => publish_cmd(cli, a),
+        Command::Drive(a) => publish::drive()?.run(
+            &a.command,
+            publish::profile(a.profile.as_deref()),
+            json_mode,
+            cli.common.interactive(),
+        ),
         Command::Config(cmd) => config_cmd(cli, cmd),
         Command::Ledger(cmd) => ledger_cmd(cli, cmd),
         Command::Completions { shell } => {
@@ -750,6 +778,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     "release",
                     "backup",
                     "schedule",
+                    "publish",
+                    "drive",
                     "ledger",
                 ],
             )
@@ -829,6 +859,65 @@ fn comments(cli: &Cli, platform: &str, post: &str, kept: bool) -> Result<(), Cli
         );
     });
     Ok(())
+}
+
+fn schedule_cmd(cli: &Cli, job: &schedule::Job, cmd: &ScheduleCmd) -> Result<(), CliError> {
+    let s = match cmd {
+        ScheduleCmd::Install => schedule::install(job, cli.config.as_deref())?,
+        ScheduleCmd::Remove => schedule::remove(job)?,
+        ScheduleCmd::Status => schedule::status(job)?,
+    };
+    output::emit(
+        cli.common.json,
+        "creator-portal-schedule",
+        to_value(&s),
+        |v| output::kv(v, 0),
+    );
+    Ok(())
+}
+
+fn publish_cmd(cli: &Cli, a: &PublishArgs) -> Result<(), CliError> {
+    let cfg = config::load(cli.config.as_deref())?;
+    let data = paths::ensure_data_dir()?;
+    let said = |p: &publish::Published| {
+        output::emit(
+            cli.common.json,
+            "creator-portal-publish",
+            to_value(p),
+            |_| {
+                match (&p.last_ok, p.bytes) {
+                    (Some(at), Some(n)) => println!("uploaded at {at}: {} KB", n.div_ceil(1024)),
+                    _ => println!("never uploaded"),
+                }
+                if let (Some(why), Some(at)) = (&p.problem, &p.last_try) {
+                    println!("not uploaded at {at}: {why}");
+                }
+            },
+        )
+    };
+    match (&a.cmd, &a.out) {
+        (Some(PublishCmd::Schedule(cmd)), _) => schedule_cmd(cli, &schedule::PUBLISH, cmd),
+        (Some(PublishCmd::Status), _) => {
+            said(&publish::status(&data));
+            Ok(())
+        }
+        (None, Some(file)) => {
+            let store = Store::open(&data)?;
+            let bytes = phone::packed(&phone::document(&cfg, &store, &data)?)?;
+            std::fs::write(file, &bytes)
+                .map_err(|e| CliError::Other(format!("{}: {e}", file.display())))?;
+            let doc = json!({"path": file.display().to_string(), "bytes": bytes.len()});
+            output::emit(cli.common.json, "creator-portal-publish-out", doc, |_| {
+                println!("{}: {} KB", file.display(), bytes.len().div_ceil(1024))
+            });
+            Ok(())
+        }
+        (None, None) => {
+            let store = Store::open(&data)?;
+            said(&publish::publish(&cfg, &store, &data, a.scheduled)?);
+            Ok(())
+        }
+    }
 }
 
 fn people_forget(cli: &Cli, platform: &str, dry_run: bool, force: bool) -> Result<(), CliError> {
