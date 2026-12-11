@@ -15,6 +15,7 @@ mod inbox;
 mod paths;
 mod plan;
 mod platforms;
+mod playlists;
 mod runner;
 mod schedule;
 mod server;
@@ -118,6 +119,12 @@ enum Command {
         #[arg(long, requires = "suggested")]
         force: bool,
     },
+    /// The plan's playlists and custom pages, each item's post and counts,
+    /// the account's lists as last read, and each cut's size.
+    Playlists {
+        #[command(subcommand)]
+        cmd: Option<PlaylistsCmd>,
+    },
     /// Lift a platform's hold so scheduled snapshots call it again.
     Release { platform: String },
     /// Copy the snapshot store to the backups folder now.
@@ -135,6 +142,19 @@ enum Command {
     Completions { shell: Shell },
     /// Machine-readable capability discovery (cli-info/v1).
     Info,
+}
+
+#[derive(Subcommand, Debug)]
+enum PlaylistsCmd {
+    /// Measure each cut again with the plan tool (`flow_tool`; no sign-in),
+    /// and with --live read the account's own lists, which signs in with
+    /// the Pixoo tool and may ask for the Keychain: run it at the screen.
+    Refresh {
+        /// Also read the account's own lists with the Pixoo tool (its
+        /// sign-in may ask for the Keychain).
+        #[arg(long)]
+        live: bool,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -198,8 +218,9 @@ enum ConfigCmd {
     Show,
     /// Print the settings file's path.
     Path,
-    /// Set a key (an empty value clears it). `art` and `art_face` take
-    /// path templates with `{slug}`, separated by commas.
+    /// Set a key (an empty value clears it). `art`, `art_face` and
+    /// `flow_tool` take comma-separated values: path templates with
+    /// `{slug}` for the first two, a program then its arguments for the last.
     Set { key: String, value: String },
 }
 
@@ -452,6 +473,63 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 for s in &r.series {
                     let views = s.totals["views"].map_or("not reported".into(), |v| v.to_string());
                     println!("{}: {} posts, {views} views", s.title, s.posts);
+                }
+            });
+            Ok(())
+        }
+        Command::Playlists { cmd } => {
+            let cfg = config::load(cfg_path)?;
+            let data = paths::ensure_data_dir()?;
+            let store = Store::open(&data)?;
+            let rec = views::records(&cfg, &store)?;
+            if let Some(PlaylistsCmd::Refresh { live }) = cmd {
+                let r = playlists::refresh(&cfg, &store, &rec, &data, *live);
+                let failed = !r.problems.is_empty();
+                output::emit(
+                    json_mode,
+                    "creator-portal-playlists-refresh",
+                    to_value(&r),
+                    |_| {
+                        if let Some(n) = r.live {
+                            println!("read {n} of the account's playlists");
+                        }
+                        match r.flow {
+                        Some(0) => println!("measured every cut"),
+                        Some(_) => println!("measured every cut; a playlist's members differ from the library's"),
+                        None => {}
+                    }
+                        for p in &r.problems {
+                            eprintln!("problem: {p}");
+                        }
+                    },
+                );
+                return if failed {
+                    Err(CliError::Upstream(r.problems.join("; ")))
+                } else {
+                    Ok(())
+                };
+            }
+            let v = playlists::view(&cfg, &store, &rec, &data)?;
+            output::emit(json_mode, "creator-portal-playlists", to_value(&v), |_| {
+                for p in &v.problems {
+                    eprintln!("warning: {p}");
+                }
+                for l in &v.playlists {
+                    println!(
+                        "{}  {} items, {} stored, views {}",
+                        l.name,
+                        l.items.len(),
+                        l.totals.stored,
+                        l.totals.totals.views.map_or("—".into(), |n| n.to_string())
+                    );
+                }
+                for pg in &v.custom_pages {
+                    println!(
+                        "page {}  {}  {} items",
+                        pg.page,
+                        pg.name.as_deref().unwrap_or(""),
+                        pg.items.len()
+                    );
                 }
             });
             Ok(())

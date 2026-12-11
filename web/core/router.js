@@ -6,9 +6,10 @@
 //   #/post/<platform>/<id>       one post
 //   #/calendar[/<yyyy-mm-dd>]    the plan, around a day
 //   #/reception[/<days>]         how the work was received, over 7, 30 or 90 days
+//   #/playlists                  each playlist and custom page, played as the panel plays it
 //   #/inbox                      unanswered comments (reads every platform)
 
-export const VIEWS = ["content", "calendar", "reception", "inbox"];
+export const VIEWS = ["content", "calendar", "reception", "playlists", "inbox"];
 export const RANGES = [7, 30, 90];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -37,6 +38,8 @@ export function parse(hash = location.hash) {
       const days = Number(a);
       return { view: "reception", days: RANGES.includes(days) ? days : 30 };
     }
+    case "playlists":
+      return { view: "playlists" };
     case "inbox":
       return { view: "inbox" };
     default:
@@ -55,6 +58,8 @@ export function href(r) {
       return r.date ? `#/calendar/${r.date}` : "#/calendar";
     case "reception":
       return r.days && r.days !== 30 ? `#/reception/${r.days}` : "#/reception";
+    case "playlists":
+      return "#/playlists";
     case "inbox":
       return "#/inbox";
     default:

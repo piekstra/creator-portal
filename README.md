@@ -21,6 +21,7 @@ Google.
 | Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
+| Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 
 The page comes in three looks over the same data and the same addresses,
 switched from its header and remembered in the browser with your light or
@@ -29,7 +30,7 @@ workspace of sortable tables, sparklines and a command palette (⌘K); and
 **Panel**, each design in a device bezel with its numbers as read-outs.
 Every view has an address (`#/content`, `#/design/<slug>`,
 `#/post/<platform>/<id>`, `#/calendar/<date>`, `#/reception/<days>`,
-`#/inbox`), so a link from one look opens in another. The Inbox reads every
+`#/playlists`, `#/inbox`), so a link from one look opens in another. The Inbox reads every
 platform only when you open it and say so.
 
 A count a platform does not report shows as "—" and is stored as null,
@@ -109,6 +110,36 @@ tool in a way that could put up a dialog:
   the platform answers. `creator-portal release <platform>` lifts a hold
   by hand.
 
+## Playlists
+
+The plan's `playlists.json` is the source of each playlist's name,
+description, items and their order; custom pages add how long each item
+shows and whether it plays back and forth. Each item is joined to its post
+in the store by gallery id or by title, and through the post to its design
+and art. A playlist's totals add up the counts its items report and carry
+the oldest reading among them; an item the store has never seen adds
+nothing and is listed as not stored.
+
+Two copies are kept in the data directory and change only when you ask
+(`playlists refresh`, or the page's button):
+
+- **Cut sizes.** `flow_tool` measures how big each step between neighbours
+  is (`pixoo-studio-flow/v1`). The portal hands it the store's posts as a
+  `pixoo-community-posts/v1` file, so it needs no sign-in. Exit 1 (a
+  playlist's members differ from the library's) still keeps the document.
+- **The account's lists** (`--live`). `pixoo playlist list` and `show` sign
+  in with the Keychain, which may ask for permission, so they run only when
+  you ask at the screen; never from the hourly job. The page shows when
+  they were read, and which planned items each list lacks or has besides,
+  by title and id.
+
+The cuts chart marks the plan tool's own threshold for a jarring cut, and
+has a table view like every chart. The preview holds each design 25
+seconds (a custom page's own time when it sets one) and fades through dark
+to the next; with reduced motion it shows stills and waits for you. With sound on (it starts muted), it plays the design's tune, or the
+playlist's soundtrack: `pixoo tune render` makes a WAV the first time one
+is asked for (offline, no sign-in) and keeps it in the data directory.
+
 ## Replies, exactly once
 
 Replies are off unless the portal was started with `serve --writes`.
@@ -153,9 +184,9 @@ Any web page open in your browser can send requests to a port on
   serves.
 - **Changes.** A change is a `POST` of JSON carrying this page's own
   `Origin`. Cross-site fetches are refused.
-- **Art.** `/art/<art|face>/<slug>` serves a design's image without the
-  secret, since an `<img>` cannot send one, and only to the portal's own
-  page (see SECURITY.md).
+- **Art and tunes.** `/art/<art|face>/<slug>` serves a design's image and
+  `/tune/<id>` a tune, without the secret, since an `<img>` or `<audio>`
+  cannot send one, and only to the portal's own page (see SECURITY.md).
 - **Content.** The page runs under a strict Content-Security-Policy:
   scripts and styles only from the portal itself, no inline script, no
   framing. Comment text, names and captions are other people's words. They
@@ -187,6 +218,10 @@ Settings live in `~/.config/creator-portal/config.json`
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
+| `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
+| `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
+| `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
+| `pixoo` | The Pixoo tool (default `pixoo`): `playlist list`/`show` for the account's lists, only with `playlists refresh --live`, and `tune render` for tunes, which needs no sign-in |
 | `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them and nothing else reads them |
 
 A post is joined to its design by, in order:
@@ -221,6 +256,8 @@ any later ledger or calendar entry for the post outranks it.
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |
 | `link --suggested [--dry-run \| --force]` | Link every unjoined post to the design its title names |
+| `playlists` | The playlists view's document |
+| `playlists refresh [--live]` | Measure every cut again with `flow_tool`; with `--live`, also read the account's lists (signs in: run it at the screen) |
 | `release <platform>` | Lift a hold |
 | `backup` | Copy the store now |
 | `schedule install \| remove \| status` | The hourly job |

@@ -67,6 +67,13 @@ export const api = {
   reception: (days = 30) => once(`reception:${days}`, () => call(`/api/reception?${q({ days })}`)),
   calendar: (from, to) => once(`calendar:${from}:${to}`, () => call(`/api/calendar?${q({ from, to })}`)),
   history: (platform, post) => once(`history:${platform}:${post}`, () => call(`/api/history?${q({ platform, post })}`)),
+  playlists: () => once("playlists", () => call("/api/playlists")),
+  /** Measure the cuts again; with live, also read the account's lists (signs in: at the screen only). */
+  refreshPlaylists: async (live = false) => {
+    const r = await call("/api/playlists/refresh", { live });
+    forget("playlists");
+    return r;
+  },
   /** Runs every platform's tool: call only from the Inbox. */
   inbox: () => once("inbox", () => call("/api/inbox")),
   /** True once the inbox has been read in this page (its count can be shown). */

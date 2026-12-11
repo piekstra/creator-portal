@@ -20,8 +20,9 @@ why it is built this way; read it first.
 | `src/watcher.rs` | A community watcher's events log and state, read only |
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
 | `src/art.rs` | Finding a design's art through the configured path templates |
+| `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
 | `src/schedule.rs` | The launchd job |
-| `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
+| `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares, the Playlists view and its player included), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
 
 ## Rules that hold everywhere
 
@@ -29,7 +30,8 @@ why it is built this way; read it first.
   ledgers and watcher files come from config paths.
 - **Platform calls go through the platform's tool.** The portal holds no
   token, calls no platform API itself, and takes the per-platform lock for
-  every call it makes.
+  every call it makes. (`pixoo tune render` is not such a call: it makes a
+  sound file offline, with no account, network or Keychain.)
 - **Unreported is not zero.** A count a platform does not report is null in
   the store, in every document and in the page. Never default it to 0.
 - **History is never invented.** A view shows the age of each number and
@@ -49,7 +51,11 @@ why it is built this way; read it first.
   style: the CSP forbids them and must stay strict.
 - **Every request is checked** in `server.rs`: Host, secret, Origin and
   `--writes`. A new route goes behind the same `gate`. A route that changes
-  anything is a `POST` and checks `writes`.
+  anything is a `POST`. One that changes what a platform holds (a reply) or
+  what a person decided (a link) also checks `writes`. One that only reads
+  again and keeps what it read (`/api/snapshot`, `/api/playlists/refresh`)
+  does not: a read-only portal can still be brought up to date, and only
+  when a person presses its button.
 - **The store migrates forward only.** Never edit a migration that has
   shipped; append the next one. `Store::open` copies the file before each
   migration and refuses a schema newer than it knows.
@@ -64,6 +70,8 @@ installed) and an offline smoke run.
   `tests/serve.rs` starts `serve` on a free port and speaks HTTP to it.
   `tests/web/` tests the page's own logic with Node's test runner
   (`make web-test`), no packages.
+  `tests/playlists.rs` drives `playlists` with stand-in Pixoo and plan
+  tools that log every call.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).

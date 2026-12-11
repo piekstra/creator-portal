@@ -51,6 +51,8 @@ const ASSETS: &[(&str, &str)] = assets![
     "/core/dom.js",
     "/core/format.js",
     "/core/model.js",
+    "/core/player.js",
+    "/core/playlists.js",
     "/core/router.js",
     "/core/skin.js",
     "/core/ui.js",
@@ -74,7 +76,8 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
 }
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-                   connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                   media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+                   frame-ancestors 'none'";
 
 /// How long a previewed reply may wait for its send.
 const CONFIRM_TTL: Duration = Duration::from_secs(10 * 60);
@@ -153,9 +156,9 @@ fn respond_file(req: Request, path: &std::path::Path, content_type: &str) {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return refuse(req, 404, "not_found", "no such art")
+            return refuse(req, 404, "not_found", "no such file")
         }
-        Err(e) => return refuse(req, 500, "failed", &format!("cannot read the art: {e}")),
+        Err(e) => return refuse(req, 500, "failed", &format!("cannot read it: {e}")),
     };
     let resp = Response::from_file(file)
         .with_header(header("Content-Type", content_type))
@@ -221,13 +224,13 @@ pub fn gate(r: &Incoming, port: u16, expected_secret: &str) -> Option<(u16, &'st
     if r.fetch_site.is_some_and(|s| s == "cross-site") {
         return Some((403, "cross-site requests are refused"));
     }
-    // Art carries no secret, so only this page (or a typed address) may ask
-    // for it: not a page on another local port, which is "same-site".
-    if r.path.starts_with("/art/")
+    // Art and tunes carry no secret, so only this page (or a typed address)
+    // may ask for them: not a page on another local port, which is "same-site".
+    if (r.path.starts_with("/art/") || r.path.starts_with("/tune/"))
         && r.fetch_site
             .is_some_and(|s| s != "same-origin" && s != "none")
     {
-        return Some((403, "art is served to this page only"));
+        return Some((403, "art and tunes are served to this page only"));
     }
     if r.path.starts_with("/api/") && !r.secret.is_some_and(|s| same(s, expected_secret)) {
         return Some((403, "missing or wrong portal secret"));
@@ -285,6 +288,18 @@ fn handle(state: &State, mut req: Request) {
             match found {
                 Some((path, ct)) => respond_file(req, &path, ct),
                 None => refuse(req, 404, "not_found", "no such art"),
+            }
+        }
+        (Method::Get, p) if p.starts_with("/tune/") => {
+            let cfg = match config(state) {
+                Ok(c) => c,
+                Err(e) => return refuse(req, 500, "failed", &e.to_string()),
+            };
+            let id = p.strip_prefix("/tune/").unwrap_or_default();
+            match crate::playlists::tune(&cfg, &state.data, id) {
+                Ok(Some(path)) => respond_file(req, &path, "audio/wav"),
+                Ok(None) => refuse(req, 404, "not_found", "no such tune"),
+                Err(e) => refuse(req, 502, "failed", &e),
             }
         }
         (Method::Get, p) if p.starts_with("/api/") => {
@@ -401,6 +416,13 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
             let days = q.get("days").and_then(|d| d.parse().ok()).unwrap_or(7);
             serde_json::to_value(views::sparks(&store, days)?).unwrap()
         }
+        "/api/playlists" => serde_json::to_value(crate::playlists::view(
+            &cfg,
+            &store,
+            &views::records(&cfg, &store)?,
+            &state.data,
+        )?)
+        .unwrap(),
         "/api/art" => {
             let content = views::content(&store, &views::records(&cfg, &store)?)?;
             json!({"designs": crate::art::available(
@@ -512,6 +534,18 @@ fn post_api(state: &State, path: &str, body: Value) -> (u16, Value) {
                 Ok(s) => (200, serde_json::to_value(s).unwrap()),
                 Err(r) => (409, json!({"error": r})),
             }
+        }
+        "/api/playlists/refresh" => {
+            // Reading the account's lists signs in with the Pixoo tool,
+            // which may ask for the Keychain: only when the page asks, at
+            // the screen, and only with {"live": true}.
+            let live = body.get("live").and_then(Value::as_bool).unwrap_or(false);
+            let rec = match views::records(&cfg, &store) {
+                Ok(r) => r,
+                Err(e) => return err(500, "failed", e.to_string()),
+            };
+            let r = crate::playlists::refresh(&cfg, &store, &rec, &state.data, live);
+            (200, serde_json::to_value(r).unwrap())
         }
         "/api/link" => {
             if !state.writes {

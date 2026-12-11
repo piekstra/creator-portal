@@ -1,0 +1,28 @@
+{
+  "schema": "pixoo-playlists/v1",
+  "playlists": [
+    {
+      "name": "Example Evenings",
+      "description": "Invented: a post by id, one by title, and one the store has never seen.",
+      "hidden": false,
+      "items": [900001, "Snowy Harbour", 900099]
+    },
+    {
+      "name": "Example Coasts",
+      "description": "Invented, and hidden from others.",
+      "hidden": true,
+      "items": [900002]
+    }
+  ],
+  "custom_pages": [
+    {
+      "page": 1,
+      "name": "Example Page",
+      "seconds": 30,
+      "sound": false,
+      "pingpong": true,
+      "about": "Invented.",
+      "items": [900002, 900001]
+    }
+  ]
+}

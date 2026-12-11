@@ -55,6 +55,18 @@ export function niceMax(max) {
   for (const m of [1, 2, 2.5, 5, 10]) if (m * pow >= max) return m * pow;
   return 10 * pow;
 }
+/**
+ * How many equal steps split 0..max so every tick is a round number
+ * (25 in 5 steps of 5, never 4 of 6.25). Compact axes take 2 or 1.
+ */
+export function axisSteps(max, compact = false) {
+  const round = (st) => {
+    const p = Math.pow(10, Math.floor(Math.log10(st)));
+    return (compact ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10]).some((x) => Math.abs(st / p - x) < 1e-9);
+  };
+  const options = compact ? [2, 1] : [4, 5];
+  return options.find((n) => max > 0 && round(max / n)) ?? options[0];
+}
 const tick = (v, max) => (max >= 10000 ? compact.format(v) : fmt.format(v));
 const widthOf = (parent, fallback = 760) => Math.max(240, Math.round(parent.getBoundingClientRect().width) || fallback);
 
@@ -177,12 +189,15 @@ export function chartCard(parent, { title, note, controls = [], cls = "" }) {
   return { card: c, body, table };
 }
 
-export function dataTable(head, rows, { cls = "cp-data" } = {}) {
+/** A table twin for a chart. The first column heads each row; the others
+ * align right as numbers, except the columns named in `text`. */
+export function dataTable(head, rows, { cls = "cp-data", text = [] } = {}) {
+  const num = head.map((_, i) => i > 0 && !text.includes(i));
   return h(
     "table",
     { class: cls },
-    h("thead", {}, h("tr", {}, head.map((x, i) => h("th", { class: i ? "num" : "", scope: "col" }, x)))),
-    h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h(i ? "td" : "th", { class: i ? "num" : "", scope: i ? undefined : "row" }, v))))),
+    h("thead", {}, h("tr", {}, head.map((x, i) => h("th", { class: num[i] ? "num" : "", scope: "col" }, x)))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h(i ? "td" : "th", { class: num[i] ? "num" : "", scope: i ? undefined : "row" }, v))))),
   );
 }
 
@@ -227,7 +242,7 @@ export function lines(parent, { hours, series, width, height = 240, compactAxis 
     const x1 = b === n ? m.l + iw : (x(b - 1) + x(b)) / 2;
     s("rect", { class: "cp-gap", x: x0, y: m.t, width: Math.max(1, x1 - x0), height: ih }, root);
   }
-  const steps = compactAxis ? 2 : 4;
+  const steps = axisSteps(ymax, compactAxis);
   for (let k = 0; k <= steps; k++) {
     const v = (ymax * k) / steps;
     s("line", { class: k ? "cp-grid" : "cp-axis", x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v) }, root);
@@ -370,19 +385,27 @@ export function hbars(parent, { items, color = "var(--accent)", ariaLabel = "bar
 }
 
 /** Columns over categories (posting hour). items: [{label, title, value, tip}]; null draws no column. */
-export function columns(parent, { items, color = "var(--accent)", ariaLabel = "columns", height = 200, every = 3 }) {
+export function columns(parent, { items, color = "var(--accent)", ariaLabel = "columns", height = 200, every = 3, rule = null }) {
   const W = widthOf(parent);
-  const H = height;
-  const m = { t: 12, r: 8, b: 24, l: 40 };
+  const ruled = rule && isNum(rule.value);
+  const key = ruled ? 16 : 0; // a line above the plot for what the threshold is
+  const H = height + key;
+  const m = { t: 12 + key, r: 8, b: 24, l: 40 };
   const iw = W - m.l - m.r;
   const ih = H - m.t - m.b;
-  const max = niceMax(Math.max(0, ...items.map((i) => i.value ?? 0)));
+  const max = niceMax(Math.max(0, rule?.value ?? 0, ...items.map((i) => i.value ?? 0)));
   const y = (v) => m.t + ih - (v / max) * ih;
   const root = s("svg", { class: "cp-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": ariaLabel });
-  for (let k = 0; k <= 4; k++) {
-    const v = (max * k) / 4;
+  const steps = axisSteps(max);
+  for (let k = 0; k <= steps; k++) {
+    const v = (max * k) / steps;
     s("line", { class: k ? "cp-grid" : "cp-axis", x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v) }, root);
     s("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end" }, root).textContent = fmt.format(v);
+  }
+  if (ruled) {
+    s("line", { class: "cp-rule", x1: m.l, x2: m.l + iw, y1: y(rule.value), y2: y(rule.value) }, root);
+    s("line", { class: "cp-rule", x1: m.l, x2: m.l + 18, y1: 9, y2: 9 }, root);
+    s("text", { x: m.l + 24, y: 13 }, root).textContent = rule.label;
   }
   const slot = iw / Math.max(1, items.length);
   const bw = Math.min(20, slot - 2);

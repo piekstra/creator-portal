@@ -1,0 +1,21 @@
+{
+  "schema": "pixoo-studio-flow/v1",
+  "thresholds": {"overall": 35, "brightness": 30},
+  "custom_pages": [
+    {
+      "page": 1,
+      "name": "Example Page",
+      "pingpong": true,
+      "seconds": 30,
+      "steps": [
+        {"from": 900002, "to": 900001, "from_title": "snowy-harbour", "to_title": "example-lantern", "overall": 41.5, "brightness": 12.0, "jarring": true}
+      ],
+      "suggested_order": [900001, 900002]
+    }
+  ],
+  "playlists": [
+    {"name": "Example Evenings", "items": 2, "median": 41.5, "largest": 41.5, "stands_out": [{"item": 900001, "title": "example-lantern", "mean": 41.5}]}
+  ],
+  "missing": [],
+  "membership": {}
+}

@@ -74,9 +74,12 @@ export function num(v, { cls = "cp-num" } = {}) {
     : h("span", { class: `${cls} cp-unreported`, title: "Not reported by this platform" }, count(v));
 }
 
-/** The time a number was read; marked when it is more than three hours old. */
-export function readAt(iso, { prefix = "" } = {}) {
-  const t = h("time", { class: ["cp-read", isStale(iso) ? "cp-stale" : ""], datetime: iso || undefined, title: iso ? when(iso, { dateStyle: "medium", timeStyle: "short" }) : undefined }, `${prefix}${asOf(iso)}`);
+/**
+ * The time a number was read; marked when it is more than three hours old.
+ * verb: what was done then. ages: false for what is only read when asked.
+ */
+export function readAt(iso, { prefix = "", verb = "read", ages = true } = {}) {
+  const t = h("time", { class: ["cp-read", ages && isStale(iso) ? "cp-stale" : ""], datetime: iso || undefined, title: iso ? when(iso, { dateStyle: "medium", timeStyle: "short" }) : undefined }, `${prefix}${asOf(iso, verb)}`);
   return t;
 }
 

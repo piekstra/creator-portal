@@ -78,10 +78,16 @@ impl Portal {
         std::fs::create_dir_all(root.join("gallery")).unwrap();
         std::fs::write(root.join("gallery/snowy-harbour-art.gif"), GIF).unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for f in ["pixoo.sh", "flow.sh", "flow.json"] {
+            std::fs::copy(fixtures.join("playlists").join(f), root.join(f)).unwrap();
+        }
         let cfg = serde_json::json!({
             "plan_dir": fixtures.display().to_string(),
             "art": [root.join("gallery/{slug}-art.gif").display().to_string()],
-            "platforms": [{"name": "youtube", "program": fake_youtube(&root).display().to_string()}]
+            "platforms": [{"name": "youtube", "program": fake_youtube(&root).display().to_string()}],
+            "playlists": fixtures.join("playlists/plan.json").display().to_string(),
+            "flow_tool": [root.join("flow.sh").display().to_string()],
+            "pixoo": root.join("pixoo.sh").display().to_string(),
         });
         std::fs::write(root.join("config.json"), cfg.to_string()).unwrap();
         let p = Portal { _dir: dir, root };
@@ -286,5 +292,61 @@ fn linking_suggestions_needs_writes_and_skips_what_no_longer_stands() {
         ),
         (0, 1),
         "a second click links nothing twice"
+    );
+}
+
+#[test]
+fn tunes_render_once_for_this_page_only_and_playlists_read_no_account() {
+    let p = Portal::new();
+    let s = p.serve(false);
+    let calls = || {
+        std::fs::read_to_string(p.root.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    let r = s.get("/tune/example-tune", &[]);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("Content-Type"), Some("audio/wav"));
+    assert!(r.body.starts_with(b"RIFF"));
+    assert_eq!(s.get("/tune/example-tune", &[]).status, 200);
+    assert_eq!(
+        calls()
+            .iter()
+            .filter(|c| c.starts_with("tune render"))
+            .count(),
+        1,
+        "rendered once, then kept"
+    );
+    for path in [
+        "/tune/no-such-tune",
+        "/tune/..%2Fcalls",
+        "/tune/",
+        "/tune/Example",
+    ] {
+        assert_eq!(s.get(path, &[]).status, 404, "{path}");
+    }
+    assert_eq!(
+        s.get("/tune/example-tune", &[("Sec-Fetch-Site", "same-site")])
+            .status,
+        403
+    );
+
+    assert_eq!(s.get("/api/playlists", &[]).status, 403, "needs the secret");
+    let v = s.api("/api/playlists").json();
+    assert_eq!(v["playlists"][0]["name"], "Example Evenings");
+    let r = s.post("/api/playlists/refresh", "{}");
+    assert_eq!((r.status, &r.json()["flow"]), (200, &serde_json::json!(0)));
+    assert!(
+        !calls().iter().any(|c| c.starts_with("playlist")),
+        "without live: true the account is not read"
+    );
+    let r = s.post("/api/playlists/refresh", r#"{"live":true}"#);
+    assert_eq!(r.json()["live"], 2);
+    assert_eq!(
+        s.api("/api/playlists").json()["playlists"][0]["live"]["play_id"],
+        7001
     );
 }
