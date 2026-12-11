@@ -21,14 +21,18 @@ use crate::store::{hour_of, sql, Hold, Store};
 
 pub const METRICS: [&str; 5] = ["views", "likes", "comments", "shares", "saves"];
 
-/// A platform's last snapshot after which its numbers count as stale.
-const STALE_HOURS: i64 = 3;
+/// How many hours past its pace a platform's last good snapshot may be
+/// before its numbers count as stale: 3 hours for an hourly platform.
+const STALE_GRACE_HOURS: i64 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PlatformStatus {
     pub platform: String,
     pub program: String,
-    /// `ok`, `stale` (the last good snapshot is over three hours old),
+    /// Hours between its scheduled reads.
+    pub every: u32,
+    /// `ok`, `stale` (the last good snapshot is older than its pace and two
+    /// hours more: three hours for an hourly platform),
     /// `held` (waits for a person), `signin` (the sign-in needs renewing),
     /// `unavailable`, `missing`, `busy`, `timeout`, `failed`, `never`.
     pub state: String,
@@ -87,11 +91,13 @@ pub fn status(cfg: &Config, store: &Store) -> Result<Vec<PlatformStatus>, CliErr
             (None, Some(l)) => (l.state.clone(), l.detail.clone()),
             (None, None) => ("never".to_string(), Some("no snapshot yet".into())),
         };
+        let every = cfg.every(&p);
+        let stale_after = i64::from(every) + STALE_GRACE_HOURS;
         if state == "ok" {
             let fresh = last_ok
                 .as_ref()
                 .and_then(|(t, _, _)| t.parse::<Timestamp>().ok())
-                .is_some_and(|t| now.duration_since(t).as_hours() < STALE_HOURS);
+                .is_some_and(|t| now.duration_since(t).as_hours() < stale_after);
             if !fresh {
                 state = "stale".into();
             }
@@ -99,6 +105,7 @@ pub fn status(cfg: &Config, store: &Store) -> Result<Vec<PlatformStatus>, CliErr
         out.push(PlatformStatus {
             platform: p.name.clone(),
             program: p.program.clone(),
+            every,
             state,
             detail,
             last_ok: last_ok.as_ref().map(|l| l.0.clone()),

@@ -27,7 +27,8 @@ const LOCK_WAIT_AT_SCREEN: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone, Serialize)]
 pub struct PlatformResult {
     pub platform: String,
-    /// `ok`, `skipped` (this hour is already stored), `held`, `signin`,
+    /// `ok`, `skipped` (this hour is already stored, or a scheduled run that
+    /// is not this platform's turn), `held`, `signin`,
     /// `missing`, `unavailable`, `busy`, `timeout`, `failed`.
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,6 +98,13 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     })
 }
 
+/// The hour `n` hours after `hour`.
+fn later(hour: &str, n: u32) -> Option<String> {
+    let t: jiff::Timestamp = hour.parse().ok()?;
+    let n = jiff::SignedDuration::from_hours(i64::from(n));
+    t.checked_add(n).ok().map(hour_of)
+}
+
 fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
     PlatformResult {
         platform: platform.to_string(),
@@ -161,6 +169,23 @@ fn one(
                     record(store, &r)?;
                     return Ok(r);
                 }
+            }
+        }
+    }
+    // A platform read every few hours waits its turn in a scheduled run,
+    // counted from the last hour its tool was called, by any run.
+    let every = cfg.every(p);
+    if opts.scheduled && every > 1 {
+        if let Some(next) = store
+            .last_call_hour(&p.name)?
+            .and_then(|h| later(&h, every))
+        {
+            if next.as_str() > hour {
+                return Ok(result(
+                    &p.name,
+                    "skipped",
+                    Some(format!("read every {every} hours; next at {next}")),
+                ));
             }
         }
     }
@@ -294,6 +319,83 @@ case "$1 $2" in
   "posts list") echo '{"schema":"post-list/v1","items":[{"platform":"youtube","id":"v1","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
   *) exit 2 ;;
 esac"#;
+
+    #[test]
+    fn a_scheduled_run_reads_a_slower_platform_only_on_its_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(d.path(), "yt", SOCIAL);
+        let tt = fake_cli(d.path(), "tt", &SOCIAL.replace("youtube", "tiktok"));
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt), platform("tiktok", &tt)]),
+            ..Config::default()
+        };
+        cfg.set("read_every", "youtube=6").unwrap();
+        let ago = |h: i64| hour_of(jiff::Timestamp::now() - jiff::SignedDuration::from_hours(h));
+        // A store whose last calls were `hours` ago, both binaries accepted.
+        let store_after = |name: &str, hours: i64| {
+            let mut store = Store::open(&d.path().join(name)).unwrap();
+            for (p, prog) in [("youtube", &yt), ("tiktok", &tt)] {
+                let path = prog.display().to_string();
+                store
+                    .accept_binary(p, &path, runner::cdhash(prog).as_deref())
+                    .unwrap();
+                let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours);
+                store
+                    .record_run(&RunRecord {
+                        platform: p.into(),
+                        hour: ago(hours),
+                        started_at: at.to_string(),
+                        finished_at: at.to_string(),
+                        state: "ok".into(),
+                        detail: None,
+                        cli_version: None,
+                        mode: None,
+                        posts: Some(1),
+                        scheduled: true,
+                    })
+                    .unwrap();
+            }
+            let opts = Options {
+                scheduled: true,
+                again: false,
+                only: vec![],
+            };
+            let r = run(&cfg, &mut store, &opts).unwrap();
+            let states: Vec<(String, String)> = r
+                .platforms
+                .iter()
+                .map(|p| (p.state.clone(), p.detail.clone().unwrap_or_default()))
+                .collect();
+            (store, states)
+        };
+
+        let (store, states) = store_after("three-hours", 3);
+        assert_eq!(states[0].0, "skipped");
+        assert_eq!(
+            states[0].1,
+            format!("read every 6 hours; next at {}", ago(-3))
+        );
+        assert_eq!(states[1].0, "ok", "an hourly platform is read as before");
+        // Its numbers are not stale while it waits its turn.
+        let st = crate::views::status(&cfg, &store).unwrap();
+        assert_eq!((st[0].state.as_str(), st[0].every), ("ok", 6));
+        assert_eq!((st[1].state.as_str(), st[1].every), ("ok", 1));
+
+        let (_, states) = store_after("six-hours", 6);
+        assert_eq!((states[0].0.as_str(), states[1].0.as_str()), ("ok", "ok"));
+
+        // A run at the screen reads it whenever asked.
+        let mut store = store_after("at-the-screen", 1).0;
+        let opts = Options {
+            scheduled: false,
+            again: true,
+            only: vec!["youtube".into()],
+        };
+        assert_eq!(
+            run(&cfg, &mut store, &opts).unwrap().platforms[0].state,
+            "ok"
+        );
+    }
 
     #[test]
     fn a_snapshot_stores_each_platform_and_skips_an_hour_already_stored() {

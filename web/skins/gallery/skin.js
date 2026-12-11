@@ -6,11 +6,11 @@
 import { h, append, icon as drawIcon, ICONS } from "../../core/dom.js";
 import { api, forget, PHONE } from "../../core/api.js";
 import { href, go, tabOf, VIEWS } from "../../core/router.js";
-import { PLATFORMS, METRICS, pname, pcolor, stateLabel, fmt, count, isNum, ago, when, hourLabel, cap, plural, isoDate, DASH, now } from "../../core/format.js";
-import { sum, oldest, newestTotal, latest, earliest, lineFor, followersFor, historyNote, partialHours, partialNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
+import { PLATFORMS, METRICS, pname, pcolor, stateLabel, fmt, count, isNum, ago, when, hourLabel, cap, plural, isoDate, DASH, now, paceOf, paceOfAll } from "../../core/format.js";
+import { sum, oldest, newestTotal, latest, earliest, lineFor, followersFor, historyNote, partialHours, partialNote, paceNote, calendarSlots, entryRoute, entryKey } from "../../core/model.js";
 import { chartCard, lines, linesTable, hbars, columns, sparkline, dataTable, legend } from "../../core/charts.js";
 import { artImg } from "../../core/art.js";
-import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY } from "../../core/ui.js";
+import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, readOldest, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
 import { threadSection, threadLink } from "../../core/thread.js";
@@ -207,7 +207,7 @@ export function mount(root, ctx) {
           append(row, [
             ["views", "likes", "comments"].map((mt) => stat(newestTotal(mine, mt).total, mt)),
             stat(fol?.value, "followers", fol ? `The ${hourLabel(r.hours[fol.index])} snapshot` : undefined),
-            h("span", { class: "g-strip-asof", title: "Each post's newest reading; the oldest of them is from this time" }, readAt(oldest(mine))),
+            h("span", { class: "g-strip-asof", title: "Each post's newest reading; the oldest of them is from this time" }, readOldest(mine)),
           ]);
         })
         .catch(() => {});
@@ -461,7 +461,7 @@ export function mount(root, ctx) {
         stat("heart", sum(d.posts, "likes"), "likes, every post of it"),
         stat("comment", sum(d.posts, "comments"), "comments, every post of it"),
       ),
-      h("div", { class: "g-tile-foot" }, readAt(oldest(d.posts)), designSpark(d, sparks)),
+      h("div", { class: "g-tile-foot" }, readOldest(d.posts), designSpark(d, sparks)),
     );
     return h("a", { class: "g-tile", href: href({ view: "design", slug: d.slug }), "aria-label": `${d.title}: ${plural(d.posts.length, "post")}, ${count(views)} views` }, frame, meta);
   }
@@ -471,7 +471,7 @@ export function mount(root, ctx) {
     const arrays = d.posts.map((p) => sparks.posts?.[`${p.platform}:${p.id}`]?.views || []);
     const values = sumSeries(arrays);
     if (!values.some(isNum)) return h("span", { class: "g-spark-slot" });
-    return h("span", { class: "g-spark-slot", title: "Views at each stored hour, last 7 days; gaps are hours with no snapshot" }, sparkline(values, { color: pcolor(d.posts[0].platform), width: 72, height: 20 }));
+    return h("span", { class: "g-spark-slot", title: "Views at each stored hour, last 7 days; gaps are hours with no snapshot" }, sparkline(values, { color: pcolor(d.posts[0].platform), width: 72, height: 20, every: paceOfAll(d.posts) }));
   }
 
   function postSpark(p) {
@@ -486,7 +486,7 @@ export function mount(root, ctx) {
     slot.replaceChildren();
     if (values.some(isNum)) {
       slot.title = "Views at each stored hour, last 7 days; gaps are hours with no snapshot";
-      slot.append(sparkline(values, { color: pcolor(platform), width: 72, height: 20 }));
+      slot.append(sparkline(values, { color: pcolor(platform), width: 72, height: 20, every: paceOf(platform) }));
     }
   }
 
@@ -596,7 +596,7 @@ export function mount(root, ctx) {
         h("div", { class: "g-tile-title" }, h("h3", {}, h("a", { href: href({ view: "post", platform: p.platform, id: p.id }) }, p.title || p.id)), h("span", { class: "g-dots", title: pname(p.platform) }, dot(p.platform))),
         h("p", { class: "g-tile-series" }, p.published_at ? `Published ${when(p.published_at)}` : "Not published"),
         h("div", { class: "g-nums" }, stat("eye", p.counts?.views, "views"), stat("heart", p.counts?.likes, "likes"), stat("comment", p.counts?.comments, "comments")),
-        h("div", { class: "g-tile-foot" }, readAt(p.as_of), postSpark(p)),
+        h("div", { class: "g-tile-foot" }, readAt(p.as_of, { every: paceOf(p.platform) }), postSpark(p)),
         h(
           "div",
           { class: "g-suggest" },
@@ -687,7 +687,7 @@ export function mount(root, ctx) {
           "div",
           { class: "g-totals" },
           ["views", "likes", "comments"].map((mt) => h("div", { class: "g-total" }, h("span", { class: "g-total-label" }, `${cap(mt)}, every post`), h("span", { class: "g-total-n" }, num(sum(posts, mt))))),
-          h("div", { class: "g-total-read" }, readAt(oldest(posts), { prefix: "oldest " })),
+          h("div", { class: "g-total-read" }, readOldest(posts, { prefix: "oldest " })),
         )
       : null;
     const facts = h(
@@ -778,7 +778,7 @@ export function mount(root, ctx) {
           ),
         ),
       ),
-      h("p", { class: "g-post-read" }, readAt(p.as_of)),
+      h("p", { class: "g-post-read" }, readAt(p.as_of, { every: paceOf(p.platform) })),
       focus ? threadSection(m, p, { comment }) : h("p", { class: "g-post-read" }, threadLink(m, href, p.platform, p.id, null, "Comments on this post")),
       charts,
     );
@@ -954,7 +954,7 @@ export function mount(root, ctx) {
                         icon("eye", 13),
                         num(sl.post.counts?.views),
                         " views ",
-                        readAt(sl.post.as_of),
+                        readAt(sl.post.as_of, { every: paceOf(sl.post.platform) }),
                       )
                     : null,
                   sl.perhaps ? h("span", { class: "g-slot-post" }, `Perhaps “${sl.perhaps.title || sl.perhaps.id}”, published ${when(sl.perhaps.published_at)}`) : null,
@@ -1064,7 +1064,7 @@ export function mount(root, ctx) {
       append(hero, [
         h("p", { class: "g-eyebrow" }, `Total ${metric}, ${pname(lead)}`),
         h("p", { class: "g-hero-n" }, fmt.format(newest.total)),
-        h("p", { class: "g-hero-sub" }, leadPosts.length > 1 ? "Each post's newest reading, the oldest " : "", readAt(newest.at), "."),
+        h("p", { class: "g-hero-sub" }, leadPosts.length > 1 ? "Each post's newest reading, the oldest " : "", readAt(newest.at, { every: paceOf(lead) }), "."),
         lv && fv.index !== lv.index ? h("p", { class: "g-hero-delta" }, icon(delta > 0 ? "up" : delta < 0 ? "down" : "minus", 14), `${delta > 0 ? "+" : ""}${fmt.format(delta)} from ${hourLabel(r.hours[fv.index])} to ${hourLabel(r.hours[lv.index])}`) : null,
       ]);
     } else {
@@ -1072,8 +1072,8 @@ export function mount(root, ctx) {
     }
     const tiles = h("div", { class: "g-stat-tiles" });
     const tileFor = (label, line, value, at) => {
-      const t = h("div", { class: "g-stat-tile" }, h("p", { class: "g-stat-label" }, `${label}, ${pname(lead)}`), h("p", { class: "g-stat-n" }, count(value)), h("p", { class: "g-stat-sub" }, isNum(value) ? readAt(at) : "not reported"));
-      if (line?.values.some(isNum)) t.append(sparkline(line.values, { color: pcolor(lead), width: 200, height: 40, cls: "cp-spark g-stat-spark", wash: true }));
+      const t = h("div", { class: "g-stat-tile" }, h("p", { class: "g-stat-label" }, `${label}, ${pname(lead)}`), h("p", { class: "g-stat-n" }, count(value)), h("p", { class: "g-stat-sub" }, isNum(value) ? readAt(at, { every: paceOf(lead) }) : "not reported"));
+      if (line?.values.some(isNum)) t.append(sparkline(line.values, { color: pcolor(lead), width: 200, height: 40, cls: "cp-spark g-stat-spark", wash: true, every: paceOf(lead) }));
       tiles.append(t);
     };
     const folLine = followersFor(r, lead);
@@ -1090,7 +1090,7 @@ export function mount(root, ctx) {
 
     // Followers: small multiples, each platform on its own scale.
     {
-      const { body, table } = chartCard(cards, { title: "Followers per platform", note: "Each panel has its own scale. Shaded hours have no snapshot.", cls: "g-wide" });
+      const { body, table } = chartCard(cards, { title: "Followers per platform", note: ["Each panel has its own scale. Shaded hours have no snapshot.", paceNote(PLATFORMS.filter((pl) => followersFor(r, pl)?.values.some(isNum)))].filter(Boolean).join(" "), cls: "g-wide" });
       const grid = h("div", { class: "g-multiples" });
       const none = h("ul", { class: "g-fol-empty" });
       const wrap = h("div", { class: "g-fol-wrap" }, grid);
@@ -1105,7 +1105,7 @@ export function mount(root, ctx) {
           none.append(h("li", {}, h("span", { class: "g-fol-name" }, platformTag(pl, { hollow: true }), h("span", { class: "g-muted g-small g-block" }, startsText(fp, pl))), stateBadge(st.state, st.detail)));
           continue;
         }
-        shown.push({ label: pname(pl), color: pcolor(pl), values: line.values });
+        shown.push({ label: pname(pl), color: pcolor(pl), values: line.values, every: paceOf(pl) });
         const cell = h("div", { class: "g-multiple" }, h("div", { class: "g-multiple-head" }, platformTag(pl), h("span", {}, h("strong", {}, fmt.format(lvv.value)), h("span", { class: "g-muted g-small" }, ` at ${hourLabel(r.hours[lvv.index])}`))));
         grid.append(cell);
         cells.push({ cell, pl, line });
@@ -1114,7 +1114,7 @@ export function mount(root, ctx) {
       else wrap.classList.add("g-fol-all");
       // Drawn once every panel is in place: a chart is as wide as its panel.
       for (const { cell, pl, line } of cells) {
-        lines(cell, { hours: r.hours, series: [{ label: `${pname(pl)} followers`, color: pcolor(pl), values: line.values }], height: 170, compactAxis: true, endLabels: false, ariaLabel: `${pname(pl)} followers at each hour` });
+        lines(cell, { hours: r.hours, series: [{ label: `${pname(pl)} followers`, color: pcolor(pl), values: line.values, every: paceOf(pl) }], height: 170, compactAxis: true, endLabels: false, ariaLabel: `${pname(pl)} followers at each hour` });
       }
       if (!shown.length) grid.append(h("p", { class: "g-chart-empty" }, "No platform has reported a follower count yet."));
       table.append(shown.length ? linesTable(r.hours, shown) : h("p", { class: "g-muted" }, "No follower counts stored."));
@@ -1122,10 +1122,10 @@ export function mount(root, ctx) {
 
     // Totals over time.
     {
-      const series = withData.map((p) => ({ label: pname(p), color: pcolor(p), values: lineFor(r, metric, p).values, partial: partialHours(r, p) }));
+      const series = withData.map((p) => ({ label: pname(p), color: pcolor(p), values: lineFor(r, metric, p).values, partial: partialHours(r, p), every: paceOf(p) }));
       const { body, table } = chartCard(cards, {
         title: `Total ${metric} per platform`,
-        note: series.length ? ["The sum over each platform's stored posts at each hour. Shaded hours have no snapshot.", partialNote(r)].filter(Boolean).join(" ") : null,
+        note: series.length ? ["The sum over each platform's stored posts at each hour. Shaded hours have no snapshot.", partialNote(r), paceNote(withData)].filter(Boolean).join(" ") : null,
         cls: "g-wide",
       });
       if (!series.length) {

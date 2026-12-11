@@ -33,6 +33,20 @@ test("a reading over three hours old is stale; times are against the pinned cloc
   f.pinNow(null);
 });
 
+test("a platform read every few hours is stale two hours past its pace, not three hours", () => {
+  f.pinNow(Date.parse("2026-12-10T12:00:00Z"));
+  f.setPaces([{ platform: "instagram", every: 6 }, { platform: "divoom", every: 1 }]);
+  assert.equal(f.paceOf("instagram"), 6);
+  assert.equal(f.paceOf("tiktok"), 1, "a platform the status does not name is hourly");
+  assert.equal(f.paceOfAll([{ platform: "divoom" }, { platform: "instagram" }]), 6);
+  assert.equal(f.isStale("2026-12-10T05:30:00Z", 6), false);
+  assert.equal(f.isStale("2026-12-10T03:59:00Z", 6), true);
+  assert.equal(m.paceNote(["divoom", "instagram"]), "Instagram is read every 6 hours: a line joins one reading to the next.");
+  assert.equal(m.paceNote(["divoom"]), "");
+  f.setPaces([]);
+  f.pinNow(null);
+});
+
 test("sums stay null when no post reports the count, and carry the oldest reading", () => {
   const posts = [
     { counts: { views: 10, likes: null, shares: null }, as_of: "2026-12-10T10:00:00Z" },
@@ -152,6 +166,22 @@ test("an hour that read only some posts is said to be that, not a missing snapsh
   assert.equal(c.said({ values: [null] }, hours, 0), "no snapshot");
   assert.match(m.partialNote(rec), /Divoom, 1 hour\./);
   assert.equal(m.partialNote({}), null);
+});
+
+test("a series read every few hours joins its readings, and a longer wait is a gap", () => {
+  const values = [1, null, null, 4, null, null, null, null, 9];
+  assert.deepEqual(c.covered(values, 3), [true, true, true, true, false, false, false, false, true]);
+  const x = (i) => i;
+  const y = (v) => v;
+  const joined = c.pathFor(values, x, y, 3);
+  assert.equal(joined.d, "M0.0,1.0L3.0,4.0M8.0,9.0");
+  assert.deepEqual(joined.lone, [8]);
+  assert.deepEqual(c.pathFor(values, x, y).lone, [0, 3, 8], "hourly, every reading stands alone");
+  assert.deepEqual(c.gaps(9, [{ values, every: 3 }]), [[4, 8]]);
+  const hours = values.map((_, i) => `2026-12-10T${String(i).padStart(2, "0")}:00:00Z`);
+  const sr = { values, every: 3 };
+  assert.equal(c.said(sr, hours, 1), "between readings, every 3 hours");
+  assert.equal(c.said(sr, hours, 5), "no snapshot");
 });
 
 test("a calendar's slot is on its planned day, or the day its post went out there", () => {

@@ -6,7 +6,7 @@
 
 import { h, icon, ICONS } from "./dom.js";
 import { api, PHONE, WRITES } from "./api.js";
-import { pname, ago, when, isNum, count, plural } from "./format.js";
+import { pname, ago, when, isNum, count, plural, paceOf } from "./format.js";
 import { num, readAt, replyComposer } from "./ui.js";
 
 /** A post read this recently in this page is not read again by itself. */
@@ -90,7 +90,7 @@ export function threadSection(m, p, { comment = null } = {}) {
     else body.append(h("p", { class: "cp-muted" }, "No comments on this post when it was read."));
     const counted = p.counts?.comments;
     if (t.more) body.append(h("p", { class: "cp-warn cp-small" }, `${pname(p.platform)} has more comments on this post than its tool read.`));
-    else if (isNum(counted) && counted > all.length) body.append(h("p", { class: "cp-warn cp-small" }, `${pname(p.platform)} counted ${count(counted)} at the last snapshot (`, readAt(p.as_of), ")."));
+    else if (isNum(counted) && counted > all.length) body.append(h("p", { class: "cp-warn cp-small" }, `${pname(p.platform)} counted ${count(counted)} at the last snapshot (`, readAt(p.as_of, { every: paceOf(p.platform) }), ")."));
     if (comment && !placed) {
       const at = body.querySelector(".cp-focus");
       if (at) {
@@ -142,7 +142,7 @@ export function threadSection(m, p, { comment = null } = {}) {
     busy = false;
     if (problem) body.prepend(h("p", { class: "cp-warn cp-small" }, problem));
     if (byItself) read();
-    else if (!kept && p.counts?.comments === 0) said.replaceChildren("None, ", readAt(p.as_of), ".");
+    else if (!kept && p.counts?.comments === 0) said.replaceChildren("None, ", readAt(p.as_of, { every: paceOf(p.platform) }), ".");
     else if (!kept) said.replaceChildren(`Not read yet. Reading runs ${pname(p.platform)}'s tool, whose sign-in may ask for your password.`);
   })();
   return el;

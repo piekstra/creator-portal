@@ -255,6 +255,21 @@ impl Store {
     }
 
     /// Whether this platform's snapshot for `hour` already worked.
+    /// The latest hour at which a run called `platform`'s tool, whatever it
+    /// answered: a run that was held, skipped, busy or found no tool did not.
+    pub fn last_call_hour(&self, platform: &str) -> Result<Option<String>, CliError> {
+        self.conn
+            .query_row(
+                "SELECT hour FROM runs WHERE platform = ?1
+                 AND state NOT IN ('skipped', 'held', 'busy', 'missing')
+                 ORDER BY hour DESC LIMIT 1",
+                params![platform],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
     pub fn hour_done(&self, platform: &str, hour: &str) -> Result<bool, CliError> {
         self.conn
             .query_row(

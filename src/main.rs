@@ -435,7 +435,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 }
                 let rows: Vec<Value> = st
                     .iter()
-                    .map(|p| json!({"platform": p.platform, "state": p.state, "last_ok": p.last_ok, "detail": p.detail}))
+                    .map(|p| json!({"platform": p.platform, "every": format!("{} h", p.every), "state": p.state, "last_ok": p.last_ok, "detail": p.detail}))
                     .collect();
                 output::table(&rows);
             });

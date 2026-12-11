@@ -1,6 +1,8 @@
 // Charts for every skin: SVG drawn from the data with code. One axis per
 // chart, from zero. A line breaks at an hour with no snapshot and the hour is
-// shaded: nothing is interpolated. Every chart has a hover layer that also
+// shaded: nothing is interpolated. A series read every few hours (`every`)
+// draws a line from one reading to the next; the hours between have no
+// value of their own, and a longer wait is a gap. Every chart has a hover layer that also
 // answers the keyboard, and a table twin (chartCard). Colours come from CSS
 // variables each skin defines for light and dark; text never wears them.
 
@@ -70,33 +72,49 @@ export function axisSteps(max, compact = false) {
 const tick = (v, max) => (max >= 10000 ? compact.format(v) : fmt.format(v));
 const widthOf = (parent, fallback = 760) => Math.max(240, Math.round(parent.getBoundingClientRect().width) || fallback);
 
-/** The path of one series with breaks at nulls, and the lone points (a run of one). */
-export function pathFor(values, x, y) {
+/** For each hour, whether it has a reading or lies between two readings at most `every` hours apart. */
+export function covered(values, every = 1) {
+  const out = values.map(isNum);
+  let last = -1;
+  values.forEach((v, i) => {
+    if (!isNum(v)) return;
+    if (last >= 0 && i - last <= every) out.fill(true, last + 1, i);
+    last = i;
+  });
+  return out;
+}
+const coveredOf = (sr) => (sr._covered ??= covered(sr.values, sr.every || 1));
+
+/** The path of one series, broken where readings are more than `every` hours apart, and the lone points. */
+export function pathFor(values, x, y, every = 1) {
   let d = "";
   let run = 0;
+  let last = -1;
   const lone = [];
   values.forEach((v, i) => {
-    if (!isNum(v)) {
-      if (run === 1) lone.push(i - 1);
+    if (!isNum(v)) return;
+    if (last >= 0 && i - last > every) {
+      if (run === 1) lone.push(last);
       run = 0;
-      return;
     }
     d += `${run ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
     run++;
+    last = i;
   });
-  if (run === 1) lone.push(values.length - 1);
+  if (run === 1) lone.push(last);
   return { d, lone };
 }
 
 /** A series' value at an hour in words. `partial` holds the hours whose snapshot read only some posts. */
-export const said = (sr, hours, i) => (isNum(sr.values[i]) ? fmt.format(sr.values[i]) : sr.partial?.has(hours[i]) ? "some posts not read" : "no snapshot");
+export const said = (sr, hours, i) =>
+  isNum(sr.values[i]) ? fmt.format(sr.values[i]) : sr.partial?.has(hours[i]) ? "some posts not read" : coveredOf(sr)[i] ? `between readings, every ${sr.every} hours` : "no snapshot";
 
-/** [start, end) index ranges where every series is null: the shaded gaps. */
+/** [start, end) index ranges where no series has a reading or lies between two: the shaded gaps. */
 export function gaps(n, series) {
   const out = [];
   let start = -1;
   for (let i = 0; i <= n; i++) {
-    const empty = i < n && series.every((sr) => !isNum(sr.values[i]));
+    const empty = i < n && series.every((sr) => !coveredOf(sr)[i]);
     if (empty && start < 0) start = i;
     if (!empty && start >= 0) {
       out.push([start, i]);
@@ -134,7 +152,7 @@ function keyboard(root, count, show, hide) {
 // ---- sparkline ---------------------------------------------------------------
 
 /** One series on its own scale, gaps broken, no axes: the number it belongs to is printed beside it. */
-export function sparkline(values, { color = "var(--accent)", width = 88, height = 24, cls = "cp-spark", wash = false, zero = false } = {}) {
+export function sparkline(values, { color = "var(--accent)", width = 88, height = 24, cls = "cp-spark", wash = false, zero = false, every = 1 } = {}) {
   const root = s("svg", { class: cls, viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   const vals = (values || []).filter(isNum);
   if (!vals.length) return root;
@@ -154,10 +172,11 @@ export function sparkline(values, { color = "var(--accent)", width = 88, height 
       }
       run = [];
     };
-    values.forEach((v, i) => (isNum(v) ? run.push(i) : flush()));
+    const joined = covered(values, every);
+    values.forEach((v, i) => (isNum(v) ? run.push(i) : joined[i] ? null : flush()));
     flush();
   }
-  const { d, lone } = pathFor(values, x, y);
+  const { d, lone } = pathFor(values, x, y, every);
   const p = s("path", { d, fill: "none", "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }, root);
   p.style.stroke = color;
   for (const i of lone) s("circle", { cx: x(i), cy: y(values[i]), r: 1.6 }, root).style.fill = color;
@@ -220,8 +239,8 @@ export function legend(series, { mark = "line" } = {}) {
 // ---- lines over hours ---------------------------------------------------------
 
 /**
- * series: [{label, color, values}] with values aligned to hours, null for
- * "no snapshot". One y axis from zero. End labels name each series at its last
+ * series: [{label, color, values, every}] with values aligned to hours, null
+ * for "no snapshot"; `every`, the hours between the series' readings. One y axis from zero. End labels name each series at its last
  * value when there are at most four; a legend is added for two or more.
  */
 export function lines(parent, { hours, series, width, height = 240, compactAxis = false, endLabels = series.length <= 4, ariaLabel = "chart", legendFor = series.length > 1 && !endLabels }) {
@@ -260,7 +279,7 @@ export function lines(parent, { hours, series, width, height = 240, compactAxis 
     s("text", { x: x(i), y: H - 7, "text-anchor": anchor }, root).textContent = hourLabel(hours[i], withDay);
   }
   for (const sr of series) {
-    const { d, lone } = pathFor(sr.values, x, y);
+    const { d, lone } = pathFor(sr.values, x, y, sr.every || 1);
     const p = s("path", { d, fill: "none", class: "cp-line", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, root);
     p.style.stroke = sr.color;
     for (const i of lone) {
