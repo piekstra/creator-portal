@@ -83,6 +83,23 @@ Nothing is uploaded unless you set it up (README, "On your phone").
 - **The hourly upload** raises no Keychain dialog: where it would need one,
   it stops.
 
+## The hourly snapshot
+
+The scheduled job runs with nobody at the screen, so it calls no tool in a
+way that could raise a Keychain dialog.
+
+- **A new build of a platform's tool**, one that has not run here before,
+  is first asked `auth key --no-dialog --json`. That reads the tool's own
+  key with the keychain's dialogs turned off, so macOS refuses rather than
+  asks. Only when that build read its key with grant `always`, and named
+  itself by the same code signature as the binary found, does the job
+  accept it and read the platform. An answer that names no build, or a
+  binary whose signature cannot be read, is not taken. Any other answer, or none in 30 seconds, holds the platform
+  until a run at the screen.
+- **A call that runs out of time** holds its platform the same way.
+- **The alert and followers commands** are called only as they last ran at
+  the screen (below).
+
 ## Alerts
 
 Nothing is sent unless you set `alert_command` (README, "Alerts").

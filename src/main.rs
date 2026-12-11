@@ -241,8 +241,9 @@ struct ServeArgs {
 
 #[derive(clap::Args, Debug)]
 struct SnapshotArgs {
-    /// Run as the scheduled job: never call a platform held for a person or
-    /// a CLI build that has not run at the screen.
+    /// Run as the scheduled job: never call a platform held for a person,
+    /// and call a CLI build that has not run at the screen only after it
+    /// reports (`auth key --no-dialog`) that its key reads with no dialog.
     #[arg(long)]
     scheduled: bool,
     /// Read again even when this hour is already stored (counts already
