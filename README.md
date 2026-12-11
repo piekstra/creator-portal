@@ -128,10 +128,16 @@ hour between them has no value of its own, and a longer wait is a gap.
 A scheduled run happens with nobody at the screen, so it never calls a
 tool in a way that could put up a dialog:
 
-- It does not call a tool binary that has never run here at the screen.
-  On macOS a newly built tool's first keychain read asks for permission.
-  The portal holds that platform ("held for you") until a run at the
-  screen: `creator-portal snapshot`, or Refresh in the portal.
+- On macOS a newly built tool's first keychain read may ask for
+  permission. So when a tool's binary has not run here before, the run
+  first asks that build `auth key --no-dialog --json`, which reads the
+  tool's key with the keychain's dialogs turned off and cannot put one up.
+  If that very build read its key with grant `always`, the run accepts it
+  and reads the platform, and the run's result says so. Otherwise (a key
+  that would need a dialog, a tool without that command, or no answer in
+  30 seconds) the portal holds that platform ("held for you") until a run
+  at the screen: `creator-portal snapshot`, or Refresh in the portal. A
+  build is asked once per run, however many platforms it reads.
 - When a call runs out of time, most likely on such a dialog, the platform
   is held the same way.
 - A run at the screen accepts the binary it finds and lifts the hold once

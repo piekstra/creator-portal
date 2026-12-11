@@ -44,12 +44,16 @@ why it is built this way; read it first.
 - **History is never invented.** A view shows the age of each number and
   shows a missing hour as missing. Never interpolate, and never present an
   old reading as current.
-- **Unattended runs raise no dialog.** A scheduled run never calls a tool
-  binary that has not run at the screen, and holds a platform whose call
-  timed out (`snapshot.rs`). The alert tool and the followers card's
-  command are held to the same rules, through `alert::allowed`,
-  `alert::send_and_allow` and `alert::call` (`alert.rs`, `followers.rs`).
-  Keep it that way. Do not add a retry loop around a tool call.
+- **Unattended runs raise no dialog.** A scheduled run calls a platform
+  tool's binary that has not run at the screen only as
+  `auth key --no-dialog --json`, which cannot raise a dialog. It accepts
+  the build when that build read its key with grant `always`, and
+  otherwise holds the platform, as it holds one whose call timed out
+  (`snapshot.rs`). The alert tool and the followers card's command have no
+  such check: a scheduled run calls only the command that has run at the
+  screen, through `alert::allowed`, `alert::send_and_allow` and
+  `alert::call` (`alert.rs`, `followers.rs`). Keep it that way. Do not add
+  a retry loop around a tool call.
 - **The phone copy is the owner's own numbers.** It holds no comment, no
   name or id of anyone else, and nothing about this computer (a path, an
   error's words). Making it calls no platform tool. No data goes in this

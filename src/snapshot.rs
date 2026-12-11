@@ -2,12 +2,15 @@
 //! and stored for the current hour.
 //!
 //! A scheduled run (launchd, nobody at the screen) never raises a dialog.
-//! It does not call a platform that is held for a person, and it holds a
-//! platform itself when the CLI's binary changed since a person last let it
-//! run (a new build's first keychain read asks) or when a call ran out of
-//! time (most likely waiting on such a dialog). A run at the screen
-//! (`snapshot`, the portal's refresh button) accepts the binary it finds and
-//! lifts the hold once the platform answers.
+//! It does not call a platform that is held for a person. When the CLI's
+//! binary changed since a person last let it run, it first asks that build
+//! `auth key --no-dialog --json`, which reads the tool's key with the
+//! keychain's dialogs turned off: a key read with grant `always` means the
+//! build reads without asking, and the run accepts it. Otherwise (a key that
+//! would need a dialog, or a tool with no such command) it holds the
+//! platform, as it does when a call ran out of time (most likely waiting on
+//! a dialog). A run at the screen (`snapshot`, the portal's refresh button)
+//! accepts the binary it finds and lifts the hold once the platform answers.
 //!
 //! A scheduled run that stops reading a platform, or reads one again,
 //! says so once through the configured alert tool (`alert.rs`).
@@ -17,6 +20,7 @@ use std::time::Duration;
 
 use pk_cli_core::CliError;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::config::{Config, PlatformCfg};
 use crate::platforms::{Cli, Problem};
@@ -27,6 +31,70 @@ use crate::store::{hour_of, now, RunRecord, Store};
 /// platform (a reply, say) before it calls the platform busy.
 const LOCK_WAIT_SCHEDULED: Duration = Duration::from_secs(120);
 const LOCK_WAIT_AT_SCREEN: Duration = Duration::from_secs(20);
+
+/// How long a changed build's `auth key --no-dialog` may take. It reads one
+/// keychain item with dialogs off, which macOS answers in milliseconds.
+const KEY_CHECK_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(30)
+};
+
+/// Whether the build at `path` reads its key with no dialog:
+/// `<tool> auth key --no-dialog --json` (`auth-key/v1`), which cannot raise
+/// one. Yes only for a key this very build read with grant `always`;
+/// otherwise why not.
+fn key_reads_quietly(path: &std::path::Path, hash: Option<&str>) -> Result<(), String> {
+    let args = ["auth", "key", "--no-dialog", "--json"].map(String::from);
+    match runner::run_raw(path, &args, KEY_CHECK_TIMEOUT) {
+        runner::Raw::Exited {
+            code,
+            stdout,
+            stderr,
+        } => {
+            let doc = serde_json::from_str::<Value>(stdout.trim())
+                .ok()
+                .filter(|d| d["schema"] == "auth-key/v1");
+            let Some(doc) = doc else {
+                let said = stderr
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| format!(": {}", l.trim()))
+                    .unwrap_or_default();
+                let code = code.map_or("on a signal".into(), |c| c.to_string());
+                return Err(format!(
+                    "it gave no `auth key --no-dialog` answer (exit {code}{said})"
+                ));
+            };
+            let ran = doc.pointer("/signing/cdhash").and_then(Value::as_str);
+            if let (Some(ran), Some(found)) = (ran, hash) {
+                if ran != found {
+                    return Err(format!(
+                        "the build that answered ({ran}) is not the one found ({found})"
+                    ));
+                }
+            }
+            if code == Some(0) && doc["read"] == true && doc["grant"] == "always" {
+                return Ok(());
+            }
+            Err(match doc["outcome"].as_str().unwrap_or("") {
+                "needs_dialog" => "reading its key would need a dialog".into(),
+                "absent" => "it has no key stored".into(),
+                "read" => format!(
+                    "its key read with grant {}, not always",
+                    doc["grant"].as_str().unwrap_or("unknown")
+                ),
+                other => format!("its key check ended `{other}`"),
+            })
+        }
+        runner::Raw::TimedOut(d) => {
+            Err(format!("its key check gave no answer in {} s", d.as_secs()))
+        }
+        runner::Raw::Missing(p) => Err(format!("{p} is not installed")),
+        runner::Raw::CouldNotStart(e) => Err(format!("its key check could not start: {e}")),
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PlatformResult {
@@ -87,12 +155,15 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     // reads several platforms, and asking again during a block may make it
     // last, so the rest of this run leaves them alone.
     let mut blocked: HashMap<String, String> = HashMap::new();
+    // By build, what its key check said: one build reads several platforms,
+    // and once asked is enough for a run.
+    let mut keys: HashMap<String, Result<(), String>> = HashMap::new();
     for p in cfg.platforms() {
         if !opts.only.is_empty() && !opts.only.contains(&p.name) {
             continue;
         }
         let first = blocked.get(&p.program).map(String::as_str);
-        let r = one(cfg, store, &p, &hour, opts, first)?;
+        let r = one(cfg, store, &p, &hour, opts, first, &mut keys)?;
         if r.state == "blocked" {
             blocked.entry(p.program).or_insert(p.name);
         }
@@ -156,6 +227,7 @@ fn one(
     hour: &str,
     opts: &Options,
     blocked: Option<&str>,
+    keys: &mut HashMap<String, Result<(), String>>,
 ) -> Result<PlatformResult, CliError> {
     let started = now();
     let record = |store: &Store, r: &PlatformResult| -> Result<(), CliError> {
@@ -242,21 +314,38 @@ fn one(
     let hash = runner::cdhash(&path);
     let accepted = store.accepted_binary(&p.name)?;
     // A binary never run here counts as changed: its first keychain read
-    // may ask, so the first run is one at the screen.
+    // may ask, unless the build itself says its key reads with no dialog.
     let changed = match &accepted {
         Some((old_path, old_hash)) => *old_path != path_text || *old_hash != hash,
         None => true,
     };
+    let mut accepted_note = None;
     if opts.scheduled && changed {
-        let reason = format!(
-            "{} is a build that has not run here at the screen yet; its first keychain read may ask for permission. \
-             Run `creator-portal snapshot` or press Refresh in the portal while at the screen",
-            p.program
-        );
-        store.set_hold(&p.name, &reason)?;
-        let r = result(&p.name, "held", Some(reason));
-        record(store, &r)?;
-        return Ok(r);
+        let build = format!("{path_text}\n{}", hash.as_deref().unwrap_or(""));
+        let quiet = keys
+            .entry(build)
+            .or_insert_with(|| key_reads_quietly(&path, hash.as_deref()))
+            .clone();
+        match quiet {
+            Ok(()) => {
+                store.accept_binary(&p.name, &path_text, hash.as_deref())?;
+                accepted_note = Some(format!(
+                    "a new build of {}: its key reads with no dialog (`auth key --no-dialog`: grant always), so this run accepted it",
+                    p.program
+                ));
+            }
+            Err(why) => {
+                let reason = format!(
+                    "{} is a build that has not run here at the screen yet, and {why}; its keychain may ask for permission. \
+                     Run `creator-portal snapshot` or press Refresh in the portal while at the screen",
+                    p.program
+                );
+                store.set_hold(&p.name, &reason)?;
+                let r = result(&p.name, "held", Some(reason));
+                record(store, &r)?;
+                return Ok(r);
+            }
+        }
     }
 
     if let Some(first) = blocked {
@@ -305,7 +394,7 @@ fn one(
             PlatformResult {
                 platform: p.name.clone(),
                 state: "ok".into(),
-                detail: None,
+                detail: accepted_note,
                 mode: Some(cli.mode.as_str().into()),
                 cli_version: cli.version.clone(),
                 posts: Some(posts.len()),
@@ -607,6 +696,131 @@ esac"#
         assert_eq!(r.platforms[0].state, "held");
     }
 
+    /// A stand-in CLI that keeps each call in `<it>.calls` and answers
+    /// `auth key` as `<it>.grant` says: `always`, or a key that needs a
+    /// dialog.
+    fn keyed_cli(dir: &Path) -> PathBuf {
+        fake_cli(
+            dir,
+            "keyed",
+            &format!(
+                r#"echo "$*" >> "$0.calls"
+if [ "$1 $2" = "auth key" ]; then
+  if [ "$(cat "$0.grant" 2>/dev/null)" = always ]; then
+    echo '{{"schema":"auth-key/v1","read":true,"source":"keychain","outcome":"read","account":"vault-key","dialog_needed":false,"grant":"always","elapsed_ms":3}}'
+    exit 0
+  fi
+  echo '{{"schema":"auth-key/v1","read":false,"source":"none","outcome":"needs_dialog","account":"vault-key","dialog_needed":true,"elapsed_ms":2,"error":{{"code":"credential_unreadable","message":"a dialog is needed"}}}}'
+  exit 3
+fi
+{SOCIAL}"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_changed_build_whose_key_reads_with_no_dialog_is_accepted_unattended() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = keyed_cli(d.path());
+        let calls = |what: &str| {
+            std::fs::read_to_string(format!("{}.calls", cli.display()))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with(what))
+                .count()
+        };
+        // Two platforms through one tool, as meta reads three.
+        let cfg = Config {
+            platforms: Some(vec![platform("youtube", &cli), platform("tiktok", &cli)]),
+            ..Config::default()
+        };
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        let opts = |scheduled| Options {
+            scheduled,
+            again: true,
+            only: vec![],
+        };
+
+        // A key that would need a dialog: held, as a new build always was.
+        let r = run(&cfg, &mut store, &opts(true)).unwrap();
+        for p in &r.platforms {
+            assert_eq!(p.state, "held", "{}", p.platform);
+            assert!(
+                p.detail
+                    .as_deref()
+                    .unwrap()
+                    .contains("and reading its key would need a dialog"),
+                "{:?}",
+                p.detail
+            );
+        }
+        assert_eq!(
+            calls("auth key --no-dialog --json"),
+            1,
+            "once per build per run"
+        );
+        assert_eq!(calls("accounts"), 0, "a held platform is not read");
+
+        // Its key reads with no dialog: accepted, and read in the same run.
+        store.clear_hold("youtube").unwrap();
+        store.clear_hold("tiktok").unwrap();
+        std::fs::write(format!("{}.grant", cli.display()), "always").unwrap();
+        let r = run(&cfg, &mut store, &opts(true)).unwrap();
+        for p in &r.platforms {
+            assert_eq!(p.state, "ok", "{}: {:?}", p.platform, p.detail);
+            assert!(p
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("so this run accepted it"));
+        }
+        assert_eq!(calls("auth key --no-dialog --json"), 2);
+        let path = cli.display().to_string();
+        assert_eq!(store.accepted_binary("tiktok").unwrap().unwrap().0, path);
+
+        // The accepted build is not asked again.
+        let r = run(&cfg, &mut store, &opts(true)).unwrap();
+        assert!(r
+            .platforms
+            .iter()
+            .all(|p| p.state == "ok" && p.detail.is_none()));
+        assert_eq!(calls("auth key --no-dialog --json"), 2);
+
+        // A run at the screen accepts what it finds without asking.
+        store
+            .accept_binary("youtube", "/somewhere/else", None)
+            .unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert_eq!(calls("auth key"), 2);
+    }
+
+    #[test]
+    fn a_key_check_counts_only_for_the_build_that_answered() {
+        let d = tempfile::tempdir().unwrap();
+        let answer = |name: &str, doc: &str, code: i32| {
+            fake_cli(d.path(), name, &format!("echo '{doc}'\nexit {code}"))
+        };
+        let always = r#"{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always","signing":{"kind":"certificate","cdhash":"aaa"}}"#;
+        let same = answer("same", always, 0);
+        assert_eq!(key_reads_quietly(&same, Some("aaa")), Ok(()));
+        let other = key_reads_quietly(&same, Some("bbb")).unwrap_err();
+        assert!(other.contains("is not the one found"), "{other}");
+        let absent = answer(
+            "absent",
+            r#"{"schema":"auth-key/v1","read":false,"outcome":"absent"}"#,
+            0,
+        );
+        assert_eq!(
+            key_reads_quietly(&absent, None).unwrap_err(),
+            "it has no key stored"
+        );
+        let other_doc = answer("other", r#"{"schema":"auth-status/v1"}"#, 0);
+        assert!(key_reads_quietly(&other_doc, None)
+            .unwrap_err()
+            .starts_with("it gave no `auth key --no-dialog` answer"));
+    }
+
     #[test]
     fn a_scheduled_run_holds_a_platform_whose_binary_changed() {
         let d = tempfile::tempdir().unwrap();
@@ -641,6 +855,15 @@ esac"#
         };
         let r = run(&cfg, &mut store, &scheduled).unwrap();
         assert_eq!(r.platforms[0].state, "held");
+        assert!(
+            r.platforms[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("it gave no `auth key --no-dialog` answer (exit 2"),
+            "a tool with no key check is held as before: {:?}",
+            r.platforms[0].detail
+        );
         assert!(store.hold("youtube").unwrap().is_some());
         let r = run(&cfg, &mut store, &scheduled).unwrap();
         assert_eq!(
