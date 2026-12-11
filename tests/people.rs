@@ -13,8 +13,10 @@ struct Env {
     tools: PathBuf,
 }
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/people")
+fn fixture(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(path)
 }
 
 impl Env {
@@ -25,7 +27,7 @@ impl Env {
         let root = dir.path().to_path_buf();
         let tools = root.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        for f in std::fs::read_dir(fixtures()).unwrap() {
+        for f in std::fs::read_dir(fixture("people")).unwrap() {
             let f = f.unwrap();
             std::fs::copy(f.path(), tools.join(f.file_name())).unwrap();
         }
@@ -258,16 +260,122 @@ fn a_follow_back_in_the_watcher_s_log_names_its_person() {
 }
 
 #[test]
-fn a_kept_file_that_cannot_be_used_is_said_and_begun_again() {
+fn a_kept_file_that_cannot_be_used_is_never_written_over() {
     let e = Env::new();
     e.json(&["comments", "divoom", "900001"]);
-    let kept = e.root.join("data/people/divoom.json");
-    std::fs::write(&kept, "{\"schema\": \"creator-portal-people/v9\"}").unwrap();
+    let dir = e.root.join("data/people");
+    let newer = "{\"schema\": \"creator-portal-people/v9\"}";
+    std::fs::write(dir.join("divoom.json"), newer).unwrap();
+
     let (code, v) = e.json(&["people"]);
     assert_eq!(code, 0);
     assert!(v["problems"][0].as_str().unwrap().contains("v9"));
-    e.json(&["comments", "divoom", "900001"]);
+
+    let asked = e.calls("comments list");
+    let (code, v) = e.json(&["comments", "divoom", "900002"]);
+    assert_ne!(code, 0, "one post's comments are not worth the copy: {v}");
+    assert_eq!(e.calls("comments list"), asked, "refused before the tool");
+    let kept = std::fs::read_to_string(dir.join("divoom.json")).unwrap();
+    assert_eq!(kept, newer);
+
+    let (code, r) = e.json(&["people", "refresh", "divoom", "--comments", "--followers"]);
+    assert_eq!(code, 0, "{r}");
+    let aside = r["done"][0]["set_aside"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), newer);
+    assert!(r["done"][1]["set_aside"].is_null(), "the new one is usable");
     let (_, v) = e.json(&["people"]);
     assert!(v["problems"].is_null());
-    assert_eq!(v["platforms"][0]["comments"]["posts"], 1);
+    assert_eq!(v["platforms"][0]["comments"]["posts"], 2);
+}
+
+#[test]
+fn a_copy_kept_by_the_first_release_is_still_read() {
+    let e = Env::new();
+    let dir = e.root.join("data/people");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(fixture("kept/people-v1.json"), dir.join("divoom.json")).unwrap();
+    let (_, v) = e.json(&["people"]);
+    assert!(v["problems"].is_null(), "{v}");
+    assert_eq!(v["platforms"][0]["comments"]["comments"], 2);
+    assert_eq!(v["platforms"][0]["followers"]["count"], 1);
+    let (code, v) = e.json(&["comments", "divoom", "900001", "--kept"]);
+    assert_eq!(code, 0, "{v}");
+    let c = &v["thread"]["comments"][0];
+    assert_eq!(c["our_reply"]["text"], "Thank you!");
+    assert_eq!(c["later_field"], "kept", "a tool's own extra field stays");
+}
+
+#[test]
+fn a_thread_whose_post_is_gone_is_not_counted_and_is_dropped() {
+    let e = Env::new();
+    e.json(&["people", "refresh", "divoom", "--comments", "--followers"]);
+    let file = e.root.join("data/people/divoom.json");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+    let mut kept = read();
+    let mut gone = kept["threads"]["900001"].clone();
+    gone["comments"][0]["author_id"] = json!("900099");
+    gone["comments"][0]["author"] = json!("Commenter Gone");
+    kept["threads"]["900098"] = gone;
+    std::fs::write(&file, kept.to_string()).unwrap();
+
+    let (_, v) = e.json(&["people"]);
+    assert_eq!(v["platforms"][0]["comments"]["posts"], 2);
+    assert!(!v.to_string().contains("Commenter Gone"));
+
+    let (code, _) = e.json(&["people", "refresh", "divoom", "--followers"]);
+    assert_eq!(code, 0);
+    let threads = read()["threads"].as_object().unwrap().clone();
+    assert_eq!(threads.keys().collect::<Vec<_>>(), ["900001", "900002"]);
+}
+
+#[test]
+fn a_count_of_no_comments_stands_for_a_while() {
+    let e = Env::new();
+    // Neither thread cut short: the post counted at 0 is the only one unread.
+    let whole = std::fs::read(e.tools.join("thread-900001.json")).unwrap();
+    std::fs::write(e.tools.join("thread-900002.json"), whole).unwrap();
+    e.json(&["people", "refresh", "divoom", "--comments", "--followers"]);
+    let (_, v) = e.json(&["people"]);
+    let c = &v["platforms"][0]["comments"];
+    assert_eq!((&c["none"], &c["unread"]), (&json!(1), &json!(0)), "{v}");
+    assert!(c["none_as_of"].is_string(), "with when it was counted");
+    assert_eq!(e.person("Follower C")["comments"], 0);
+
+    let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(30);
+    rusqlite::Connection::open(e.root.join("data/portal.db"))
+        .unwrap()
+        .execute("UPDATE counts SET at = ?1", [old.to_string()])
+        .unwrap();
+    assert!(
+        e.person("Follower C")["comments"].is_null(),
+        "counted a day before the comments were read: they may have written since"
+    );
+}
+
+#[test]
+fn what_is_kept_is_deleted_only_when_asked_for() {
+    let e = Env::new();
+    let (code, v) = e.json(&["people", "forget", "divoom"]);
+    assert_eq!((code, &v["would_delete"]), (0, &json!([])), "{v}");
+
+    e.json(&["people", "refresh", "divoom", "--followers"]);
+    let file = e.root.join("data/people/divoom.json");
+    let other = file.with_file_name("youtube.json");
+    std::fs::copy(&file, &other).unwrap();
+    let aside = file.with_file_name("divoom.set-aside-earlier.json");
+    std::fs::copy(&file, &aside).unwrap();
+
+    let (code, _) = e.json(&["people", "forget", "divoom"]);
+    assert_eq!(code, 6, "it must be confirmed");
+    let (code, v) = e.json(&["people", "forget", "divoom", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["would_delete"].as_array().unwrap().len(), 2);
+    assert!(file.exists() && aside.exists());
+
+    let calls = e.calls("");
+    let (code, v) = e.json(&["people", "forget", "divoom", "--force"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["deleted"].as_array().unwrap().len(), 2);
+    assert!(!file.exists() && !aside.exists() && other.exists());
+    assert_eq!(e.calls(""), calls, "no tool is run");
 }

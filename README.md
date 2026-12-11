@@ -164,7 +164,15 @@ person. It asks no platform anything until you press a button:
 
 A dash is never a guess. Someone missing from a list that was cut short may
 still be on it, and someone with no comment found may have one on a post
-not read yet, so both show "—" and not "no" or 0.
+not read yet, so both show "—" and not "no" or 0. A post whose last count
+was 0 stands as read only if it was counted at most three hours before the
+comments beside it.
+
+What was read stays in the data directory until it is read again. Reading
+all of a platform's comments or followers again drops the comments of posts
+the portal no longer has. `people forget <platform>` deletes all of it. A
+copy this version cannot use (a newer portal's, or a damaged file) is never
+written over: the next such reading sets it aside under another name.
 
 ## Replies, exactly once
 
@@ -281,6 +289,7 @@ any later ledger or calendar entry for the post outranks it.
 | `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
 | `people` | The People view's document |
 | `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |
+| `people forget <platform> [--dry-run \| --force]` | Delete the comments and follower lists kept for a platform |
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |

@@ -11,6 +11,9 @@ flow document, with `pixoo.sh` (the account's lists and tunes) and
 `flow.sh` (the plan tool) standing in for the real tools; both log their
 calls beside them.
 
+`kept/` holds copies as earlier releases wrote them, which the portal must
+go on reading: add one for a new format, and never edit one.
+
 `people/` holds two invented threads and follower lists, with `pixoo.sh`
 standing in for the Pixoo tool; it logs its calls beside it.
 

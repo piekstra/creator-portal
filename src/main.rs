@@ -186,6 +186,17 @@ enum PeopleCmd {
         #[arg(long)]
         followers: bool,
     },
+    /// Delete the comments and follower lists kept on this computer for a
+    /// platform. Nothing on the platform changes.
+    Forget {
+        platform: String,
+        /// Say what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Delete without asking.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -820,7 +831,46 @@ fn comments(cli: &Cli, platform: &str, post: &str, kept: bool) -> Result<(), Cli
     Ok(())
 }
 
+fn people_forget(cli: &Cli, platform: &str, dry_run: bool, force: bool) -> Result<(), CliError> {
+    let data = paths::ensure_data_dir()?;
+    let names = |files: &[std::path::PathBuf]| -> Vec<String> {
+        files.iter().map(|f| f.display().to_string()).collect()
+    };
+    let standing = names(&people::kept_files(&data, platform));
+    let emit = |deleted: &[String]| {
+        output::emit(
+            cli.common.json,
+            "creator-portal-people-forget",
+            json!({"platform": platform, "dry_run": dry_run, "would_delete": standing, "deleted": deleted}),
+            |_| match (standing.as_slice(), dry_run) {
+                ([], _) => println!("nothing is kept for {platform}"),
+                (files, true) => files.iter().for_each(|f| println!("would delete {f}")),
+                _ => deleted.iter().for_each(|f| println!("deleted {f}")),
+            },
+        );
+    };
+    if dry_run || standing.is_empty() {
+        emit(&[]);
+        return Ok(());
+    }
+    confirm::gate(
+        &cli.common,
+        force,
+        &format!("Delete the comments and follower lists kept for {platform}?"),
+    )?;
+    emit(&names(&people::forget(&data, platform)?));
+    Ok(())
+}
+
 fn people_cmd(cli: &Cli, cmd: Option<&PeopleCmd>) -> Result<(), CliError> {
+    if let Some(PeopleCmd::Forget {
+        platform,
+        dry_run,
+        force,
+    }) = cmd
+    {
+        return people_forget(cli, platform, *dry_run, *force);
+    }
     let cfg = config::load(cli.config.as_deref())?;
     let data = paths::ensure_data_dir()?;
     let store = Store::open(&data)?;
@@ -851,6 +901,9 @@ fn people_cmd(cli: &Cli, cmd: Option<&PeopleCmd>) -> Result<(), CliError> {
             json!({"done": to_value(&done)}),
             |_| {
                 for r in &done {
+                    if let Some(f) = &r.set_aside {
+                        println!("set aside a copy that could not be used: {f}");
+                    }
                     if let Some((read, of)) = r.posts {
                         println!("read the comments on {read} of {of} posts");
                     }

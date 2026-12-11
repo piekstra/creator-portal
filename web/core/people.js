@@ -6,7 +6,7 @@
 import { h, icon, ICONS } from "./dom.js";
 import { api } from "./api.js";
 import { href } from "./router.js";
-import { PLATFORMS, DASH, pname, count, when, ago, plural } from "./format.js";
+import { PLATFORMS, DASH, pname, cap, count, when, ago, plural } from "./format.js";
 import { dialog, num, readAt, platformTag, toast } from "./ui.js";
 
 /** Rows shown before "Show all". */
@@ -37,7 +37,7 @@ function row(p, pl) {
     "tr",
     {},
     h("th", { scope: "row" }, h("bdi", { class: "cp-people-name" }, p.name || p.id || "someone")),
-    h("td", { class: "num" }, p.comments == null ? h("span", { class: "cp-no", title: "None in the comments read, but not every post's were read whole" }, DASH) : num(p.comments)),
+    h("td", { class: "num" }, p.comments == null ? h("span", { class: "cp-no", title: "None in the comments read, but there may be one on a post not read whole, or counted some time before" }, DASH) : num(p.comments)),
     h("td", {}, p.last_comment_at ? h("time", { datetime: p.last_comment_at, title: ago(p.last_comment_at) }, when(p.last_comment_at)) : DASH),
     postsCell(p, pl.platform),
     h("td", {}, known(p.follows_you, pl.no_lists || "The follower list was not read, or was cut short")),
@@ -170,9 +170,10 @@ export function peopleView(root, m) {
     for (const b of box.querySelectorAll("[data-refresh]")) b.setAttribute("aria-disabled", "true");
     try {
       const r = await api.refreshPeople(platform, what);
-      const bad = r.problems || [];
+      const bad = [...(r.problems || [])];
+      if (r.set_aside) bad.push(`a copy that could not be used was set aside at ${r.set_aside}`);
       const done = what === "comments" ? `Read the comments on ${count(r.posts?.[0] ?? 0)} of ${plural(r.posts?.[1] ?? 0, "post")}.` : `Read ${plural(r.followers ?? 0, "follower")} and ${count(r.following ?? 0)} you follow.`;
-      toast(bad.length ? `Not all read: ${bad.slice(0, 3).join("; ")}${bad.length > 3 ? `; and ${bad.length - 3} more` : ""}` : done, bad.length ? "warning" : "good", 9000);
+      toast(r.problems?.length ? `Not all read: ${bad.slice(0, 3).join("; ")}${bad.length > 3 ? `; and ${bad.length - 3} more` : ""}` : bad.length ? `${done} ${cap(bad[0])}.` : done, bad.length ? "warning" : "good", 9000);
     } catch (e) {
       toast(`Not read: ${e.message}`, "critical", 12000);
     }
@@ -224,6 +225,7 @@ export function peopleView(root, m) {
       ),
       facts(pl),
       c.posts && c.unread ? h("p", { class: "cp-small cp-muted" }, `${plural(c.unread, "post")} with comments not read yet, so some commenters may be missing.`) : null,
+      c.posts && c.none ? h("p", { class: "cp-small cp-muted" }, `${plural(c.none, "post")} had no comments, `, readAt(c.none_as_of, { verb: "counted", ages: false }), ".") : null,
       c.cut ? h("p", { class: "cp-small cp-muted" }, `${plural(c.cut, "post")} gave only some of ${c.cut === 1 ? "its" : "their"} comments.`) : null,
       pl.people.length ? peopleTable(pl, tables) : h("p", { class: "cp-muted" }, "Nobody to show until one of these is read. Opening a post reads that post's comments too."),
     );

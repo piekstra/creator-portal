@@ -333,7 +333,9 @@ pub struct FollowRow {
     pub mutual: Option<bool>,
 }
 
-/// `pixoo-community-followers/v1` or `pixoo-community-following/v1`.
+/// `pixoo-community-followers/v1` or `pixoo-community-following/v1`: the
+/// people, and whether the list is cut short. Someone without an account id
+/// cannot be told from anyone else, so a list with one in it is not whole.
 pub fn pixoo_follows(v: &Value, which: Follow) -> Result<(Vec<FollowRow>, bool), String> {
     let (want, list, back) = match which {
         Follow::Followers => ("pixoo-community-followers/v1", "followers", "followed_back"),
@@ -346,17 +348,21 @@ pub fn pixoo_follows(v: &Value, which: Follow) -> Result<(Vec<FollowRow>, bool),
         .get(list)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("no {list} array"))?;
-    let rows = items
+    let rows: Vec<FollowRow> = items
         .iter()
-        .map(|p| {
-            Ok(FollowRow {
-                id: id_string(&p["user_id"]).ok_or("someone without user_id")?,
+        .filter_map(|p| {
+            Some(FollowRow {
+                id: id_string(&p["user_id"])?,
                 name: p["name"].as_str().unwrap_or_default().to_string(),
                 mutual: p[back].as_bool(),
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((rows, v["truncated"].as_bool() == Some(true)))
+        .collect();
+    if rows.is_empty() && !items.is_empty() {
+        return Err(format!("no one in {list} has a user_id"));
+    }
+    let cut = rows.len() < items.len() || v["truncated"].as_bool() == Some(true);
+    Ok((rows, cut))
 }
 
 /// A document of the expected schema, read into its type.
@@ -484,6 +490,39 @@ mod tests {
         assert_eq!(accounts[0].followers, Some(7));
         assert_eq!(accounts[0].id, "");
         assert!(warnings[0].contains("predates"));
+    }
+
+    #[test]
+    fn someone_without_an_id_makes_a_list_not_whole() {
+        let (rows, cut) = pixoo_follows(
+            &fixture("pixoo-community-followers-odd.json"),
+            Follow::Followers,
+        )
+        .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!((ids, cut), (vec!["900071", "900073"], true));
+        assert_eq!(rows[1].mutual, None, "not said, so not known");
+    }
+
+    #[test]
+    fn a_list_that_is_not_one_is_refused() {
+        let good = fixture("people/followers.json");
+        assert!(pixoo_follows(&good, Follow::Followers).is_ok());
+        let wrong = pixoo_follows(&good, Follow::Following).unwrap_err();
+        assert!(wrong.contains("pixoo-community-following/v1"), "{wrong}");
+
+        let mut none = good.clone();
+        none.as_object_mut().unwrap().remove("followers");
+        assert_eq!(
+            pixoo_follows(&none, Follow::Followers).unwrap_err(),
+            "no followers array"
+        );
+
+        let mut no_ids = good;
+        for p in no_ids["followers"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("user_id");
+        }
+        assert!(pixoo_follows(&no_ids, Follow::Followers).is_err());
     }
 
     #[test]

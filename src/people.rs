@@ -8,7 +8,7 @@
 //! without calling a tool. Every list carries the time it was read, and one
 //! a tool cannot give is absent with the reason, never empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,6 +31,11 @@ const SCHEMA: &str = "creator-portal-people/v1";
 const REFRESH_LOCK: &str = "_people-";
 /// A refresh stops after this many posts in a row could not be read.
 const FAILURES_IN_A_ROW: usize = 3;
+/// How much older than the comments read beside it a count of 0 may be and
+/// still stand for "no comments": the hourly count, missed once or twice.
+const COUNT_STANDS: jiff::SignedDuration = jiff::SignedDuration::from_hours(3);
+/// What names a copy that could not be used and was set aside.
+const SET_ASIDE: &str = "set-aside-";
 
 /// One post's comments, as the platform's tool last gave them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,7 +75,7 @@ fn kept_path(data: &Path, platform: &str) -> PathBuf {
 }
 
 fn load(data: &Path, platform: &str) -> Result<Kept, String> {
-    const AGAIN: &str = "read the comments and followers again";
+    const AGAIN: &str = "nothing was written over it: read every post's comments, or the followers, again (a People button, or `people refresh`) to set it aside and begin a new copy";
     let path = kept_path(data, platform);
     match kept::read(&path, "/schema", SCHEMA, AGAIN)? {
         Some(v) => serde_json::from_value(v).map_err(|e| kept::unusable(&path, e, AGAIN)),
@@ -78,20 +83,100 @@ fn load(data: &Path, platform: &str) -> Result<Kept, String> {
     }
 }
 
-/// Change what is kept for a platform. The caller holds the platform's lock,
-/// so no other call's reading is lost. A copy that cannot be used is begun
-/// again: the reading in hand is newer than anything in it.
-fn keep(data: &Path, platform: &str, change: impl FnOnce(&mut Kept)) -> Result<(), CliError> {
+/// The copy for a platform, to change and then `save`. The caller holds the
+/// platform's lock from here to there, so no other call's reading is lost.
+/// One that cannot be used is refused, before any tool is called: a newer
+/// portal may have written it.
+fn load_to_change(data: &Path, platform: &str) -> Result<Kept, Problem> {
+    load(data, platform).map_err(|e| Problem::new("failed", e))
+}
+
+fn save(data: &Path, platform: &str, mut k: Kept) -> Result<(), Problem> {
     let path = kept_path(data, platform);
-    if let Some(dir) = path.parent() {
-        crate::paths::ensure_private_dir(dir)?;
-    }
-    let mut k = load(data, platform).unwrap_or_default();
     k.schema = SCHEMA.into();
     k.platform = platform.into();
-    change(&mut k);
-    let v = serde_json::to_value(&k).map_err(|e| CliError::Other(e.to_string()))?;
-    kept::write(&path, &v)
+    let write = || -> Result<(), CliError> {
+        if let Some(dir) = path.parent() {
+            crate::paths::ensure_private_dir(dir)?;
+        }
+        let v = serde_json::to_value(&k).map_err(|e| CliError::Other(e.to_string()))?;
+        kept::write(&path, &v)
+    };
+    write().map_err(|e| Problem::new("failed", e.to_string()))
+}
+
+/// Make the copy ready for a reading of the whole platform, under its lock:
+/// one that cannot be used is renamed, never written over, and the threads
+/// of posts the store no longer has are dropped. Says where a renamed one is.
+fn tidy(data: &Path, platform: &str, posts: &[&PostRow]) -> Result<Option<String>, Problem> {
+    match load(data, platform) {
+        Ok(mut k) => {
+            let before = k.threads.len();
+            k.drop_gone(posts);
+            if k.threads.len() < before {
+                save(data, platform, k)?;
+            }
+            Ok(None)
+        }
+        Err(_) => {
+            let path = kept_path(data, platform);
+            let stamp = store::now().replace([':', '-'], "");
+            let name = runner::safe_name(platform);
+            let aside = path.with_file_name(format!("{name}.{SET_ASIDE}{stamp}.json"));
+            std::fs::rename(&path, &aside)
+                .map_err(|e| Problem::new("failed", format!("{}: {e}", path.display())))?;
+            Ok(Some(aside.display().to_string()))
+        }
+    }
+}
+
+impl Kept {
+    /// Drop the threads of posts that are not in the store.
+    fn drop_gone(&mut self, posts: &[&PostRow]) {
+        let ids: BTreeSet<&str> = posts.iter().map(|p| p.id.as_str()).collect();
+        self.threads.retain(|id, _| ids.contains(id.as_str()));
+    }
+}
+
+/// The files kept for a platform: its copy, and any set aside.
+pub fn kept_files(data: &Path, platform: &str) -> Vec<PathBuf> {
+    let path = kept_path(data, platform);
+    let aside = format!("{}.{SET_ASIDE}", runner::safe_name(platform));
+    let is_aside = |p: &PathBuf| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&aside))
+    };
+    let mut files: Vec<PathBuf> = path
+        .parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| *p == path || is_aside(p))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Delete everything kept for a platform: other people's names and words.
+/// Nothing on the platform changes.
+pub fn forget(data: &Path, platform: &str) -> Result<Vec<PathBuf>, CliError> {
+    const WAIT: Duration = Duration::from_secs(1);
+    let busy = || {
+        CliError::Other(format!(
+            "{platform}'s comments or followers are being read; ask again when that is done"
+        ))
+    };
+    let name = format!("{REFRESH_LOCK}{platform}");
+    let _one = FileLock::acquire(data, &name, WAIT)?.ok_or_else(busy)?;
+    let _lock = PlatformLock::acquire(data, platform, WAIT)?.ok_or_else(busy)?;
+    let files = kept_files(data, platform);
+    for f in &files {
+        std::fs::remove_file(f).map_err(|e| CliError::Other(format!("{}: {e}", f.display())))?;
+    }
+    Ok(files)
 }
 
 fn lock(data: &Path, platform: &str, wait: Duration) -> Result<PlatformLock, Problem> {
@@ -132,6 +217,7 @@ pub fn read_thread(
 }
 
 fn fetch(cli: &Cli, data: &Path, platform: &str, post_id: &str) -> Result<Thread, Problem> {
+    let mut k = load_to_change(data, platform)?;
     let got = cli.comments(post_id)?;
     let mut t = Thread {
         read_at: store::now(),
@@ -139,10 +225,8 @@ fn fetch(cli: &Cli, data: &Path, platform: &str, post_id: &str) -> Result<Thread
         comments: got.items,
     };
     t.comments.iter_mut().for_each(mark_answered);
-    keep(data, platform, |k| {
-        k.threads.insert(post_id.to_string(), t.clone());
-    })
-    .map_err(|e| Problem::new("failed", e.to_string()))?;
+    k.threads.insert(post_id.to_string(), t.clone());
+    save(data, platform, k)?;
     Ok(t)
 }
 
@@ -192,6 +276,11 @@ pub struct CommentsRead {
     pub posts: usize,
     /// Posts with comments (or whose platform reports no count) not read yet.
     pub unread: usize,
+    /// Posts not read because their last count of comments was 0.
+    pub none: usize,
+    /// The oldest of those counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub none_as_of: Option<String>,
     /// The oldest of those readings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oldest: Option<String>,
@@ -334,19 +423,30 @@ fn join(k: &Kept, posts: &[&PostRow], all_read: bool) -> Vec<Person> {
         .collect()
 }
 
+fn on_platform<'a>(posts: &'a [PostRow], platform: &str) -> Vec<&'a PostRow> {
+    posts.iter().filter(|p| p.platform == platform).collect()
+}
+
 /// A post whose thread is worth reading: one with comments, or whose
 /// platform does not say.
 fn has_comments(p: &PostRow) -> bool {
     p.counts.comments != Some(0)
 }
 
+/// What `k` holds of the comments on `posts`. Its threads are all theirs.
 fn comments_read(k: &Kept, posts: &[&PostRow]) -> CommentsRead {
+    let (unread, none): (Vec<&PostRow>, Vec<&PostRow>) = posts
+        .iter()
+        .filter(|p| !k.threads.contains_key(&p.id))
+        .partition(|p| has_comments(p));
     CommentsRead {
         posts: k.threads.len(),
-        unread: posts
+        unread: unread.len(),
+        none: none.len(),
+        none_as_of: none
             .iter()
-            .filter(|p| has_comments(p) && !k.threads.contains_key(&p.id))
-            .count(),
+            .filter_map(|p| p.as_of.clone())
+            .min_by_key(|s| s.parse::<jiff::Timestamp>().ok()),
         oldest: k.threads.values().map(|t| t.read_at.clone()).min(),
         cut: k
             .threads
@@ -363,6 +463,20 @@ fn comments_read(k: &Kept, posts: &[&PostRow]) -> CommentsRead {
     }
 }
 
+impl CommentsRead {
+    /// Whether someone with no comment in what was read has none: every
+    /// post's thread was read whole, or its count was 0 not long before the
+    /// oldest of those readings.
+    fn all(&self) -> bool {
+        let at = |s: &Option<String>| s.as_ref()?.parse::<jiff::Timestamp>().ok();
+        let counts_stand = self.none == 0
+            || at(&self.none_as_of)
+                .zip(at(&self.oldest))
+                .is_some_and(|(counted, read)| read.duration_since(counted) <= COUNT_STANDS);
+        self.posts > 0 && self.unread == 0 && self.cut == 0 && counts_stand
+    }
+}
+
 /// Everyone, from what is kept: calls no tool.
 pub fn view(cfg: &Config, posts: &[PostRow], data: &Path) -> People {
     let mut out = People {
@@ -373,11 +487,12 @@ pub fn view(cfg: &Config, posts: &[PostRow], data: &Path) -> People {
         problems: Vec::new(),
     };
     for p in cfg.platforms() {
-        let k = load(data, &p.name).unwrap_or_else(|e| {
+        let mut k = load(data, &p.name).unwrap_or_else(|e| {
             out.problems.push(e);
             Kept::default()
         });
-        let on: Vec<&PostRow> = posts.iter().filter(|x| x.platform == p.name).collect();
+        let on = on_platform(posts, &p.name);
+        k.drop_gone(&on);
         let read = |l: &Option<FollowList>| {
             l.as_ref().map(|l| ListRead {
                 read_at: l.read_at.clone(),
@@ -386,7 +501,7 @@ pub fn view(cfg: &Config, posts: &[PostRow], data: &Path) -> People {
             })
         };
         let comments = comments_read(&k, &on);
-        let all_read = comments.posts > 0 && comments.unread == 0 && comments.cut == 0;
+        let all_read = comments.all();
         out.platforms.push(PlatformPeople {
             followers: read(&k.followers),
             following: read(&k.following),
@@ -421,6 +536,9 @@ pub struct Refreshed {
     pub followers: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub following: Option<usize>,
+    /// Where the copy that could not be used was put, when there was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
 }
@@ -461,8 +579,16 @@ pub fn refresh(
             return r;
         }
     };
-    let cli = match lock(data, platform, LOCK_WAIT).and_then(|_lock| open(cfg, platform)) {
-        Ok(c) => c,
+    let opened = lock(data, platform, LOCK_WAIT).and_then(|_lock| {
+        let cli = open(cfg, platform)?;
+        let aside = tidy(data, platform, &on_platform(posts, platform))?;
+        Ok((cli, aside))
+    });
+    let cli = match opened {
+        Ok((cli, aside)) => {
+            r.set_aside = aside;
+            cli
+        }
         Err(p) => {
             r.problems.push(p.detail);
             return r;
@@ -518,6 +644,7 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
         let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
+            let mut k = load_to_change(data, &platform)?;
             let (people, truncated) = cli.follows(which)?;
             let n = people.len();
             let list = FollowList {
@@ -525,11 +652,11 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
                 truncated,
                 people,
             };
-            keep(data, &platform, |k| match which {
+            match which {
                 Follow::Followers => k.followers = Some(list),
                 Follow::Following => k.following = Some(list),
-            })
-            .map_err(|e| Problem::new("failed", e.to_string()))?;
+            }
+            save(data, &platform, k)?;
             Ok(n)
         });
         match (which, got) {

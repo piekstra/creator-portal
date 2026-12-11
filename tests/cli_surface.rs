@@ -87,6 +87,7 @@ const COMMANDS: &[&[&str]] = &[
     &["comments"],
     &["people"],
     &["people", "refresh"],
+    &["people", "forget"],
     &["playlists"],
     &["playlists", "refresh"],
     &["reply"],
