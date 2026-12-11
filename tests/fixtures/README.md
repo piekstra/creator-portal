@@ -17,6 +17,9 @@ go on reading: add one for a new format, and never edit one.
 `people/` holds two invented threads and follower lists, with `pixoo.sh`
 standing in for the Pixoo tool; it logs its calls beside it.
 
+`fake-meta/` is a stand-in `posts list` that keeps meta's rules for
+`--limit`, for the tests of how many posts the portal asks a tool for.
+
 `fake-social/` is a stand-in `social/v1` command-line tool for the inbox
 tests: `cli.sh` answers `info`, `comments list` and `comments reply` from
 the JSON beside it, and keeps its state (whether our reply is in the
