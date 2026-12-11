@@ -106,7 +106,9 @@ SQLite database it fills once an hour, and nothing else:
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
-  the next run asks again.
+  the next run asks again. A block is its own state, `blocked`, and not a
+  sign-in to renew, which would not lift it. A reply refused by a block
+  exits 5, not 3.
 
 ### The schedule
 
@@ -410,9 +412,9 @@ Every command takes `--json` and prints one document tagged
 |---|---|
 | 0 | ok |
 | 2 | usage |
-| 3 | sign-in |
+| 3 | sign-in to renew |
 | 4 | not found |
-| 5 | upstream, or a reply whose fate is unknown |
+| 5 | upstream (a platform that has blocked the app among them), or a reply whose fate is unknown |
 | 6 | confirmation needed |
 
 ## Why this stack
