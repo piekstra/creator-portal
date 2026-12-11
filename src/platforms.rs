@@ -56,7 +56,8 @@ impl Mode {
 /// Why a platform could not be read, as the views show it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Problem {
-    /// `signin`, `missing`, `unavailable`, `busy`, `timeout`, `failed`.
+    /// `blocked` (the platform has blocked the app), `signin`, `missing`,
+    /// `unavailable`, `busy`, `timeout`, `failed`.
     pub state: &'static str,
     pub detail: String,
 }
@@ -71,6 +72,7 @@ impl Problem {
 
     pub fn from_outcome(what: &str, o: &Outcome) -> Self {
         let state = match o {
+            o if app_blocked(o) => "blocked",
             o if o.needs_signin() => "signin",
             Outcome::Missing(_) => "missing",
             Outcome::TimedOut(_) => "timeout",
@@ -79,6 +81,15 @@ impl Problem {
         };
         Problem::new(state, format!("{what}: {}", o.describe()))
     }
+}
+
+/// Whether the platform refused the call because it has blocked the app the
+/// tool signs in through, which signing in again does not lift. Meta is the
+/// one known to. The tool reports it as any other refusal, with no code of
+/// its own, so Meta's two wordings are all there is to go by.
+pub fn app_blocked(o: &Outcome) -> bool {
+    const META: [&str; 2] = ["API access blocked", "Cannot call API for app"];
+    matches!(o, Outcome::Failed { message, .. } if META.iter().any(|m| message.contains(m)))
 }
 
 /// A platform's CLI, found and asked what it is.

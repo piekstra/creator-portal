@@ -15,7 +15,7 @@ use pk_cli_social::{mark_answered, schema, Comment, CommentReply, Waiting};
 use serde::Serialize;
 
 use crate::config::{Config, PlatformCfg};
-use crate::platforms::{parse, Cli, Problem};
+use crate::platforms::{app_blocked, parse, Cli, Problem};
 use crate::runner::{Outcome, PlatformLock};
 use crate::store::{ReplyAttempt, Store};
 
@@ -294,7 +294,7 @@ pub struct Sent {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Refusal {
     /// `invalid`, `busy`, `answered`, `ours`, `gone`, `unavailable`,
-    /// `signin`, `failed`.
+    /// `blocked`, `signin`, `failed`.
     pub state: String,
     pub detail: String,
 }
@@ -366,6 +366,7 @@ pub fn preview(cfg: &Config, store: &Store, a: &Action) -> Result<Preview, Refus
     let dry = match cli.reply(&a.post_id, &a.comment_id, &a.text, a.like, true) {
         Outcome::Ok(v) => parse::<CommentReply>(&v, schema::COMMENT_REPLY)
             .map_err(|e| Refusal::new("unavailable", e))?,
+        o if app_blocked(&o) => return Err(Refusal::new("blocked", o.describe())),
         o if o.needs_signin() => return Err(Refusal::new("signin", o.describe())),
         o => return Err(Refusal::new("failed", format!("dry run: {}", o.describe()))),
     };

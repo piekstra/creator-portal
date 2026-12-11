@@ -1061,7 +1061,7 @@ fn refusal(r: inbox::Refusal) -> CliError {
         "invalid" => CliError::Usage(msg),
         "signin" => CliError::Auth(msg),
         "gone" => CliError::NotFound(msg),
-        "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
+        "blocked" | "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
         _ => CliError::Other(msg),
     }
 }
