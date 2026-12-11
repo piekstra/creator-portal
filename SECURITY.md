@@ -91,9 +91,10 @@ way that could raise a Keychain dialog.
 - **A new build of a platform's tool**, one that has not run here before,
   is first asked `auth key --no-dialog --json`. That reads the tool's own
   key with the keychain's dialogs turned off, so macOS refuses rather than
-  asks. Only when that build (the same code signature as the binary found)
-  read its key with grant `always` does the job accept it and read the
-  platform. Any other answer, or none in 30 seconds, holds the platform
+  asks. Only when that build read its key with grant `always`, and named
+  itself by the same code signature as the binary found, does the job
+  accept it and read the platform. An answer that names no build, or a
+  binary whose signature cannot be read, is not taken. Any other answer, or none in 30 seconds, holds the platform
   until a run at the screen.
 - **A call that runs out of time** holds its platform the same way.
 - **The alert and followers commands** are called only as they last ran at

@@ -40,11 +40,21 @@ const KEY_CHECK_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
+/// Whether the answer must name the build that gave it, matching the binary
+/// found: on macOS, where both are known for a signed binary. A test's
+/// stand-in tools are unsigned scripts.
+const NEED_SIGNATURE: bool = cfg!(target_os = "macos") && !cfg!(test);
+
 /// Whether the build at `path` reads its key with no dialog:
 /// `<tool> auth key --no-dialog --json` (`auth-key/v1`), which cannot raise
-/// one. Yes only for a key this very build read with grant `always`;
-/// otherwise why not.
-fn key_reads_quietly(path: &std::path::Path, hash: Option<&str>) -> Result<(), String> {
+/// one. Yes only for a key read with grant `always` by this very build: its
+/// code signature `hash`, which the answer's own must equal (when
+/// `need_signature`, both must be known). Otherwise why not.
+fn key_reads_quietly(
+    path: &std::path::Path,
+    hash: Option<&str>,
+    need_signature: bool,
+) -> Result<(), String> {
     let args = ["auth", "key", "--no-dialog", "--json"].map(String::from);
     match runner::run_raw(path, &args, KEY_CHECK_TIMEOUT) {
         runner::Raw::Exited {
@@ -68,15 +78,30 @@ fn key_reads_quietly(path: &std::path::Path, hash: Option<&str>) -> Result<(), S
                 ));
             };
             let ran = doc.pointer("/signing/cdhash").and_then(Value::as_str);
-            if let (Some(ran), Some(found)) = (ran, hash) {
-                if ran != found {
+            match (ran, hash) {
+                (Some(ran), Some(found)) if !ran.eq_ignore_ascii_case(found) => {
                     return Err(format!(
                         "the build that answered ({ran}) is not the one found ({found})"
                     ));
                 }
+                (Some(_), Some(_)) => {}
+                (None, _) if need_signature => {
+                    return Err("its key check did not say which build answered".into());
+                }
+                (_, None) if need_signature => {
+                    return Err("its code signature could not be read here".into());
+                }
+                _ => {}
             }
-            if code == Some(0) && doc["read"] == true && doc["grant"] == "always" {
+            let always = doc["read"] == true && doc["grant"] == "always";
+            if always && code == Some(0) {
                 return Ok(());
+            }
+            if always {
+                let code = code.map_or("on a signal".into(), |c| c.to_string());
+                return Err(format!(
+                    "its key check exited {code} though it reported a read"
+                ));
             }
             Err(match doc["outcome"].as_str().unwrap_or("") {
                 "needs_dialog" => "reading its key would need a dialog".into(),
@@ -324,7 +349,7 @@ fn one(
         let build = format!("{path_text}\n{}", hash.as_deref().unwrap_or(""));
         let quiet = keys
             .entry(build)
-            .or_insert_with(|| key_reads_quietly(&path, hash.as_deref()))
+            .or_insert_with(|| key_reads_quietly(&path, hash.as_deref(), NEED_SIGNATURE))
             .clone();
         match quiet {
             Ok(()) => {
@@ -803,8 +828,9 @@ fi
         };
         let always = r#"{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always","signing":{"kind":"certificate","cdhash":"aaa"}}"#;
         let same = answer("same", always, 0);
-        assert_eq!(key_reads_quietly(&same, Some("aaa")), Ok(()));
-        let other = key_reads_quietly(&same, Some("bbb")).unwrap_err();
+        assert_eq!(key_reads_quietly(&same, Some("aaa"), true), Ok(()));
+        assert_eq!(key_reads_quietly(&same, Some("AAA"), true), Ok(()));
+        let other = key_reads_quietly(&same, Some("bbb"), false).unwrap_err();
         assert!(other.contains("is not the one found"), "{other}");
         let absent = answer(
             "absent",
@@ -812,13 +838,34 @@ fi
             0,
         );
         assert_eq!(
-            key_reads_quietly(&absent, None).unwrap_err(),
+            key_reads_quietly(&absent, None, false).unwrap_err(),
             "it has no key stored"
         );
         let other_doc = answer("other", r#"{"schema":"auth-status/v1"}"#, 0);
-        assert!(key_reads_quietly(&other_doc, None)
+        assert!(key_reads_quietly(&other_doc, None, false)
             .unwrap_err()
             .starts_with("it gave no `auth key --no-dialog` answer"));
+        // Where signatures are known, both sides must name the build.
+        assert_eq!(
+            key_reads_quietly(&same, None, true).unwrap_err(),
+            "its code signature could not be read here"
+        );
+        let unnamed = answer(
+            "unnamed",
+            r#"{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always"}"#,
+            0,
+        );
+        assert_eq!(key_reads_quietly(&unnamed, None, false), Ok(()));
+        assert_eq!(
+            key_reads_quietly(&unnamed, Some("aaa"), true).unwrap_err(),
+            "its key check did not say which build answered"
+        );
+        // A read reported by a check that then failed is not taken.
+        let failed = answer("failed", always, 1);
+        assert_eq!(
+            key_reads_quietly(&failed, Some("aaa"), true).unwrap_err(),
+            "its key check exited 1 though it reported a read"
+        );
     }
 
     #[test]
