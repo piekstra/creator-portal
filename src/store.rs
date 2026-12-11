@@ -416,6 +416,32 @@ impl Store {
             > 0)
     }
 
+    /// The state of the latest scheduled run recorded for `platform`,
+    /// leaving out runs that found it busy; none before the first.
+    pub fn last_scheduled_state(&self, platform: &str) -> Result<Option<String>, CliError> {
+        self.conn
+            .query_row(
+                "SELECT state FROM runs WHERE platform = ?1 AND scheduled = 1 AND state != 'busy'
+                 ORDER BY id DESC LIMIT 1",
+                params![platform],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Forget the binary allowed under `platform`, so a scheduled run calls
+    /// it only after a person has run it at the screen again.
+    pub fn forget_binary(&self, platform: &str) -> Result<(), CliError> {
+        self.conn
+            .execute(
+                "DELETE FROM binaries WHERE platform = ?1",
+                params![platform],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// The binary a person last allowed for this platform: its path and hash.
     pub fn accepted_binary(
         &self,

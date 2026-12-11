@@ -8,6 +8,9 @@
 //! time (most likely waiting on such a dialog). A run at the screen
 //! (`snapshot`, the portal's refresh button) accepts the binary it finds and
 //! lifts the hold once the platform answers.
+//!
+//! A scheduled run that stops reading a platform, or reads one again,
+//! says so once through the configured alert tool (`alert.rs`).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -57,6 +60,9 @@ pub struct SnapshotRun {
     pub imported: Option<crate::import::Imported>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_error: Option<String>,
+    /// A scheduled run's news, and whether `alert_command` sent it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert: Option<crate::alert::Sent>,
 }
 
 /// How old a watcher's counts log may be and still stand in for the
@@ -78,9 +84,17 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     // reads several platforms, and asking again during a block may make it
     // last, so the rest of this run leaves them alone.
     let mut blocked: HashMap<String, String> = HashMap::new();
+    // Each platform's state after the last scheduled run, for the alert's
+    // news: a run at the screen is left out, since a person saw it.
+    let mut before: HashMap<String, String> = HashMap::new();
     for p in cfg.platforms() {
         if !opts.only.is_empty() && !opts.only.contains(&p.name) {
             continue;
+        }
+        if opts.scheduled && !cfg.alert_command.is_empty() {
+            if let Some(s) = store.last_scheduled_state(&p.name)? {
+                before.insert(p.name.clone(), s);
+            }
         }
         let first = blocked.get(&p.program).map(String::as_str);
         let r = one(cfg, store, &p, &hour, opts, first)?;
@@ -99,6 +113,12 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
         }
     }
     let backup = store.daily_backup()?.map(|p| p.display().to_string());
+    // Only unattended: a person at the screen sees the run's results.
+    let alert = if opts.scheduled {
+        crate::alert::after_run(cfg, store, &hour, crate::alert::events(&before, &out))
+    } else {
+        None
+    };
     Ok(SnapshotRun {
         hour,
         scheduled: opts.scheduled,
@@ -106,6 +126,7 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
         backup,
         imported,
         import_error,
+        alert,
     })
 }
 
@@ -681,5 +702,150 @@ esac"#
             store.hold("tiktok").unwrap().is_none(),
             "a clean exit 3 raises no dialog: no hold"
         );
+    }
+
+    #[test]
+    fn a_scheduled_run_sends_a_stop_and_a_return_once_through_the_alert_tool() {
+        let d = tempfile::tempdir().unwrap();
+        // A platform that fails while `<it>.down` exists.
+        let yt = fake_cli(
+            d.path(),
+            "yt",
+            &format!(
+                "[ -f \"$0.down\" ] && [ \"$1\" != info ] && {{ echo '{{\"error\":{{\"code\":\"upstream\",\"message\":\"the service answered 503\"}}}}'; exit 5; }}\n{SOCIAL}"
+            ),
+        );
+        let down = |on: bool| {
+            let f = format!("{}.down", yt.display());
+            if on {
+                std::fs::write(f, "").unwrap()
+            } else {
+                let _ = std::fs::remove_file(f);
+            }
+        };
+        // An alert tool that keeps each message, fails while `<it>.fail`
+        // exists, and hangs while `<it>.slow` does.
+        let tool = fake_cli(
+            d.path(),
+            "notify",
+            r#"[ -f "$0.slow" ] && exec sleep 10
+[ -f "$0.fail" ] && { echo "not signed in" >&2; exit 4; }
+for a; do last=$a; done
+printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
+        );
+        let sent = || {
+            std::fs::read_to_string(format!("{}.sent", tool.display()))
+                .unwrap_or_default()
+                .split("=====\n")
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let flag = |name: &str, on: bool| {
+            let f = format!("{}.{name}", tool.display());
+            if on {
+                std::fs::write(f, "").unwrap()
+            } else {
+                let _ = std::fs::remove_file(f);
+            }
+        };
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        cfg.set(
+            "alert_command",
+            &format!("{}, send, alerts", tool.display()),
+        )
+        .unwrap();
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        store
+            .accept_binary(
+                "youtube",
+                &yt.display().to_string(),
+                runner::cdhash(&yt).as_deref(),
+            )
+            .unwrap();
+        let scheduled = Options {
+            scheduled: true,
+            again: true,
+            only: vec![],
+        };
+        let at_screen = Options {
+            scheduled: false,
+            again: true,
+            only: vec![],
+        };
+        let sched = |store: &mut Store| run(&cfg, store, &scheduled).unwrap();
+
+        // Never run at the screen: not called, and the run says why.
+        down(true);
+        let r = sched(&mut store);
+        assert_eq!(r.platforms[0].state, "failed");
+        let a = r.alert.unwrap();
+        assert!(!a.sent);
+        assert!(a.error.unwrap().contains("has not run here at the screen"));
+        assert!(sent().is_empty());
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], false);
+
+        // `creator-portal alert` at the screen sends and allows it.
+        crate::alert::send_now(&cfg, &store, "a test").unwrap();
+        assert_eq!(sent(), ["send alerts|a test\n"]);
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], true);
+
+        // The next scheduled run reads it: that is news, the stop was not.
+        down(false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert!(sent()[1].ends_with("\nyoutube: reads again\n"));
+        assert!(sched(&mut store).alert.is_none(), "up and was up: no news");
+
+        // Down: one alert for the stop, none while it stays down.
+        down(true);
+        let r = sched(&mut store);
+        assert!(r.alert.as_ref().unwrap().sent);
+        let m = &sent()[2];
+        assert!(m.starts_with("send alerts|creator-portal, scheduled snapshot of "));
+        assert!(m.contains("\nyoutube: Failed ("), "{m}");
+        assert!(m.contains("the service answered 503"), "{m}");
+        assert!(sched(&mut store).alert.is_none());
+        assert_eq!(sent().len(), 3, "once per stop");
+        down(false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert_eq!(sent().len(), 4);
+
+        // A run at the screen sends nothing, and is not what the next
+        // scheduled run is compared with: a person saw its result.
+        down(true);
+        assert!(run(&cfg, &mut store, &at_screen).unwrap().alert.is_none());
+        down(false);
+        assert!(sched(&mut store).alert.is_none());
+        assert_eq!(sent().len(), 4);
+
+        // A tool that fails does not fail the run, and is not asked again.
+        flag("fail", true);
+        down(true);
+        let r = sched(&mut store);
+        assert_eq!(r.platforms[0].state, "failed");
+        let a = r.alert.unwrap();
+        assert!(!a.sent);
+        assert_eq!(a.error.as_deref(), Some("notify exited 4: not signed in"));
+        assert!(sched(&mut store).alert.is_none(), "no retry");
+        flag("fail", false);
+        down(false);
+        assert!(sched(&mut store).alert.unwrap().sent);
+        assert_eq!(sent().len(), 5);
+
+        // One that hangs is not called unattended again until it runs at
+        // the screen.
+        flag("slow", true);
+        down(true);
+        let a = sched(&mut store).alert.unwrap();
+        assert!(a.error.unwrap().contains("gave no answer in 2 s"));
+        assert_eq!(crate::alert::status(&cfg, &store).unwrap()["ready"], false);
+        flag("slow", false);
+        down(false);
+        let a = sched(&mut store).alert.unwrap();
+        assert!(a.error.unwrap().contains("has not run here at the screen"));
+        assert_eq!(sent().len(), 5);
     }
 }

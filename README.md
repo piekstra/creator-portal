@@ -138,6 +138,32 @@ tool in a way that could put up a dialog:
   the platform answers. `creator-portal release <platform>` lifts a hold
   by hand.
 
+### Alerts
+
+A scheduled run can say when it stops reading a platform, and when it
+reads it again, through a tool of your choosing: set `alert_command` to a
+program and its arguments, and the portal adds the message as the last
+argument. For Slack through `slck`, that is
+`creator-portal config set alert_command slck,--profile,<profile>,messages,send,<channel id>`.
+
+- One message per scheduled run that has news, naming each platform in
+  the words the portal's pages use (App blocked, Sign-in needs renewing,
+  Held for you, Failed and so on) with the tool's own message.
+- A platform is news when it stops in a state its last scheduled run was
+  not in, and when it reads again after one. It stays quiet while the
+  platform stays stopped. A hold that follows a timeout is part of the
+  timeout.
+- A run at the screen sends nothing, since you see its results, and the
+  next scheduled run is compared with the scheduled run before it.
+- The alert tool is called like a platform's tool. A scheduled run calls
+  only a binary that has run here at the screen: run `creator-portal alert`
+  once, which sends a test, after setting it up and after the tool is
+  rebuilt. One that runs out of time (30 seconds) is not called unattended
+  again until it has run at the screen once more.
+- An alert that fails is in the run's output (`alert` in `--json`, a
+  warning otherwise) and does not fail the run. It is not sent again.
+  `creator-portal status` says whether alerts can be sent.
+
 ## Playlists
 
 The plan's `playlists.json` is the source of each playlist's name,
@@ -364,6 +390,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
+| `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
 | `pixoo` | The Pixoo tool (default `pixoo`): `playlist list`/`show` for the account's lists, only with `playlists refresh --live`, and `tune render` for tunes, which needs no sign-in |
 | `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them, and `publish` puts a 64 by 64 copy of each GIF in the phone copy |
 
@@ -391,7 +418,7 @@ any later ledger or calendar entry for the post outranks it.
 |---|---|
 | `serve [--port N] [--writes] [--open]` | The web portal |
 | `snapshot [--scheduled] [--again] [--platform P]` | Read every platform and store this hour |
-| `status` | Each platform's state, last good reading and any hold; the schedule |
+| `status` | Each platform's state, last good reading and any hold; the schedule; whether alerts can be sent |
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
@@ -412,6 +439,7 @@ any later ledger or calendar entry for the post outranks it.
 | `publish` | Make the phone copy and upload it to your Drive. `--out FILE` writes it there instead |
 | `publish status`, `publish schedule install \| remove \| status` | When it was last uploaded; its own hourly job |
 | `drive login \| status \| logout \| folder …` | The Google sign-in and folder the phone copy is uploaded with |
+| `alert [text]` | Send a message through `alert_command` now, and let scheduled runs use that build of the tool |
 | `config show \| path \| set`, `ledger list \| add \| remove` | Settings |
 | `info`, `completions <shell>` | Family conventions |
 

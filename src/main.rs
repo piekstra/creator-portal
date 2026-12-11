@@ -8,6 +8,7 @@ use pk_cli_core::{confirm, output, CliError, CommonArgs};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod alert;
 mod art;
 mod config;
 mod import;
@@ -146,6 +147,13 @@ enum Command {
     },
     /// Lift a platform's hold so scheduled snapshots call it again.
     Release { platform: String },
+    /// Send a message through `alert_command` now, at the screen, to see it
+    /// arrive. Scheduled snapshots send their alerts through this build of
+    /// the tool only after it has (its first keychain read may ask).
+    Alert {
+        /// The message (default: a short test).
+        text: Option<String>,
+    },
     /// Copy the snapshot store to the backups folder now.
     Backup,
     /// The hourly snapshot job (launchd).
@@ -409,6 +417,12 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 if let Some(e) = &r.import_error {
                     eprintln!("warning: counts log not imported: {e}");
                 }
+                if let Some(a) = &r.alert {
+                    match &a.error {
+                        None => println!("alert sent: {} platform(s)", a.events.len()),
+                        Some(e) => eprintln!("warning: alert not sent: {e}"),
+                    }
+                }
                 if let Some(b) = &r.backup {
                     println!("backup: {b}");
                 }
@@ -420,7 +434,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let store = open_store()?;
             let st = views::status(&cfg, &store)?;
             let sched = schedule::status(&schedule::SNAPSHOT).ok();
-            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "platforms": st});
+            let alerts = alert::status(&cfg, &store);
+            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "alerts": alerts, "platforms": st});
             output::emit(json_mode, "creator-portal-status", doc, |_| {
                 println!("data: {}", store.dir.display());
                 if let Some(s) = &sched {
@@ -432,6 +447,12 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         "not installed"
                     };
                     println!("schedule: {state}");
+                }
+                if let Some(a) = &alerts {
+                    match a["detail"].as_str() {
+                        None => println!("alerts: through {}", a["program"].as_str().unwrap_or("")),
+                        Some(why) => println!("alerts: not sent: {why}"),
+                    }
                 }
                 let rows: Vec<Value> = st
                     .iter()
@@ -719,6 +740,27 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     println!(
                         "{platform}: {}",
                         if held { "hold lifted" } else { "was not held" }
+                    );
+                },
+            );
+            Ok(())
+        }
+        Command::Alert { text } => {
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let text = text.clone().unwrap_or_else(|| {
+                "creator-portal: a test. Scheduled snapshots say here when they stop reading a platform."
+                    .into()
+            });
+            let path = alert::send_now(&cfg, &store, &text)?;
+            output::emit(
+                json_mode,
+                "creator-portal-alert",
+                json!({"sent": true, "program": path.display().to_string()}),
+                |_| {
+                    println!(
+                        "sent through {}; scheduled snapshots send their alerts through it",
+                        path.display()
                     );
                 },
             );
