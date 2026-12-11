@@ -4,7 +4,7 @@
 
 | What | Where |
 |---|---|
-| Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list, the alert command | `~/.config/creator-portal/config.json` |
+| Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list, the alert and followers commands | `~/.config/creator-portal/config.json` |
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
 | Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
@@ -12,6 +12,7 @@
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
 | Which platforms the alerts last told stopped and in which state, the alert command that told them, and the last attempt (its hour, platform names, whether it was sent and why not) | `alerts-told.json` in the data directory |
+| The day the followers card was last sent, the followers command that sent it, and the last attempt (its day, outcome and why it was not sent) | `followers-sent.json` in the data directory |
 | The scheduled job's log | `logs/` in the data directory |
 
 The data directory is `~/Library/Application Support/creator-portal` on

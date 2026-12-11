@@ -848,7 +848,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 "creator-portal-followers",
                 json!({"platforms": rows, "changed": followers::changed(&rows),
                        "text": followers::text(&rows), "blocks": followers::blocks(&rows),
-                       "sent_through": program, "note": note}),
+                       "sent": program.is_some(), "program": program, "note": note}),
                 |_| {
                     println!("{}", followers::table(&rows));
                     for r in &rows {

@@ -16,6 +16,7 @@
 //! change is a dash: nothing is filled in.
 
 use std::path::Path;
+use std::time::Duration;
 
 use pk_cli_core::CliError;
 use rusqlite::{params, OptionalExtension};
@@ -25,6 +26,7 @@ use serde_json::{json, Value};
 use crate::alert;
 use crate::config::Config;
 use crate::kept;
+use crate::runner::FileLock;
 use crate::store::{hour_of, Store};
 
 /// The local hour the card goes at, unless `followers_hour` says otherwise.
@@ -38,6 +40,10 @@ const ALLOW_WITH: &str = "creator-portal followers --send";
 /// command, and the last attempt.
 const SENT_FILE: &str = "followers-sent.json";
 const SENT_SCHEMA: &str = "creator-portal-followers-sent/v1";
+
+/// Held from reading which day was sent to marking it, so a scheduled run
+/// and a send at the screen never both send the day's card.
+const LOCK: &str = "followers-card";
 
 /// How far past a day (or a week) before the latest reading an earlier one
 /// may be, beyond the platform's own pace.
@@ -332,8 +338,26 @@ pub fn after_run(cfg: &Config, store: &Store, now: &jiff::Zoned) -> Option<Sent>
         return None;
     }
     let day = now.date().to_string();
+    // Taken: a send at the screen, or another run, is sending it now; if
+    // that does not mark the day, the next scheduled run tries.
+    let _lock = match FileLock::acquire(&store.dir, LOCK, Duration::ZERO) {
+        Ok(Some(l)) => l,
+        Ok(None) => return None,
+        Err(e) => {
+            return Some(Sent {
+                day,
+                sent: false,
+                unchanged: false,
+                error: Some(e.to_string()),
+            })
+        }
+    };
     let (mut kept, unreadable) = read_kept(&store.dir);
-    if kept.command == *cmd && kept.day.as_deref() == Some(day.as_str()) {
+    if kept.command != *cmd {
+        // The day another command sent is not this one's.
+        kept.day = None;
+    }
+    if kept.day.as_deref() == Some(day.as_str()) {
         return None;
     }
     let mut notes: Vec<String> = unreadable.into_iter().collect();
@@ -410,6 +434,14 @@ pub fn send_now(
     rows: &[Row],
     now: &jiff::Zoned,
 ) -> Result<(std::path::PathBuf, Option<String>), CliError> {
+    // A scheduled run sending the card holds the lock for at most its call.
+    let wait = alert::ALERT_TIMEOUT + Duration::from_secs(10);
+    let _lock = FileLock::acquire(&store.dir, LOCK, wait)?.ok_or_else(|| {
+        CliError::Other(format!(
+            "a scheduled run is still sending the followers card after {} s; try again",
+            wait.as_secs()
+        ))
+    })?;
     let card = cfg.followers_blocks.then(|| blocks(rows));
     let (path, mut note) = alert::send_and_allow(
         &cfg.followers_command,
@@ -544,8 +576,65 @@ mod tests {
     }
 
     #[test]
+    fn a_new_command_is_tried_again_that_day_until_it_sends() {
+        let d = tempfile::tempdir().unwrap();
+        let s = store(&d.path().join("data"));
+        let notify = tool(d.path());
+        let at = |t: &str| {
+            t.parse::<jiff::Timestamp>()
+                .unwrap()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+        };
+        let noon = at("2026-01-09T12:00:00Z");
+        let mut a = Config::default();
+        a.set("followers_command", &format!("{}, a", notify.display()))
+            .unwrap();
+        let mut b = a.clone();
+        b.set("followers_command", &format!("{}, b", notify.display()))
+            .unwrap();
+        send_now(&a, &s, &report(&a, &s).unwrap(), &noon).unwrap();
+        assert!(after_run(&a, &s, &at("2026-01-10T20:07:00Z")).unwrap().sent);
+
+        // B has not run at the screen: not sent, and tried by each run.
+        for hour in ["21", "22"] {
+            let r = after_run(&b, &s, &at(&format!("2026-01-10T{hour}:07:00Z"))).unwrap();
+            assert!(!r.sent, "{hour}");
+        }
+        send_now(&b, &s, &report(&b, &s).unwrap(), &noon).unwrap();
+        assert!(after_run(&b, &s, &at("2026-01-10T23:07:00Z")).unwrap().sent);
+    }
+
+    #[test]
+    fn a_send_under_way_is_not_doubled() {
+        let d = tempfile::tempdir().unwrap();
+        let s = store(&d.path().join("data"));
+        let notify = tool(d.path());
+        let mut cfg = Config::default();
+        cfg.set("followers_command", &notify.display().to_string())
+            .unwrap();
+        let noon = "2026-01-09T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC);
+        send_now(&cfg, &s, &report(&cfg, &s).unwrap(), &noon).unwrap();
+        let held = FileLock::acquire(&s.dir, LOCK, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        let evening = "2026-01-10T20:07:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC);
+        assert!(
+            after_run(&cfg, &s, &evening).is_none(),
+            "another is sending"
+        );
+        drop(held);
+        assert!(after_run(&cfg, &s, &evening).unwrap().sent);
+    }
+
+    #[test]
     fn counts_read_with_separators_and_signs() {
-        assert_eq!(count(Some(1234567)), "1,234,567");
+        assert_eq!(count(Some(1_234_567)), "1,234,567");
         assert_eq!(change(Some(-1200)), "-1,200");
         assert_eq!(change(Some(0)), "0");
         assert_eq!(change(None), "—");
