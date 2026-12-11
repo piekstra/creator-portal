@@ -104,7 +104,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist_library: Option<String>,
     /// The plan tool that measures each cut (`<program>, <args>…`, given
-    /// `flow --json`), run only by `playlists refresh`.
+    /// `flow --json --suggest`), run only by `playlists refresh`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow_tool: Vec<String>,
     /// The Pixoo tool, for the account's playlists (with its sign-in, only

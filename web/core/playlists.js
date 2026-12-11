@@ -52,15 +52,15 @@ function strip(m, list) {
 
 function liveNote(list, readAtIso) {
   if (!readAtIso) return h("p", { class: "cp-muted cp-small" }, "The account's own list has not been read: use \u201cRead the account's playlists\u201d.");
-  if (!list.live) return h("p", { class: "cp-warn cp-small" }, "No list of this name on the account when it was last read.");
+  if (!list.live) return h("p", { class: "cp-warn cp-small" }, "No list of this name among the account's when they were last read.");
   const l = list.live;
   const said = l.count !== null && l.count !== undefined && l.count !== l.items ? ` (Divoom counts ${fmt.format(l.count)})` : "";
-  const out = h("p", { class: "cp-small" }, `On the account: ${plural(l.items, "item")}${said}, `, readAt(readAtIso));
+  const out = h("p", { class: "cp-small" }, `On the account: ${plural(l.items, "item")}${said}, `, readAt(readAtIso, { ages: false }));
   const names = (xs) => xs.map((x) => (x.title ? `${x.title} (${x.id})` : x.id)).join(", ");
   const diff = [];
-  if (l.missing.length) diff.push(h("li", {}, `${plural(l.missing.length, "planned item")} not on it: ${names(l.missing)}`));
+  if (l.missing.length) diff.push(h("li", {}, `${plural(l.missing.length, "planned item")} not ${l.truncated ? "in the part of it read" : "on it"}: ${names(l.missing)}`));
   if (l.extra.length) diff.push(h("li", {}, `${plural(l.extra.length, "item")} on it but not planned: ${names(l.extra)}`));
-  return h("div", { class: "cp-pl-live" }, out, diff.length ? h("ul", { class: "cp-warn cp-small" }, diff) : h("p", { class: "cp-small cp-muted" }, "The same items as the plan (the panel shuffles their order)."));
+  return h("div", { class: "cp-pl-live" }, out, diff.length ? h("ul", { class: "cp-warn cp-small" }, diff) : h("p", { class: "cp-small cp-muted" }, l.truncated ? "Only part of it was read; that part matches the plan." : "The same items as the plan (the panel shuffles their order)."));
 }
 
 function cutsCard(parent, title, steps, name, thresholds) {
@@ -101,69 +101,72 @@ function flowNote(list) {
 }
 
 /**
- * Render the Playlists view into root. Returns a cleanup function that stops
- * every preview (call it before the view goes away).
+ * Render the Playlists view into root. Returns a cleanup function: call it
+ * when the view goes away. It stops every preview, and nothing is drawn
+ * after it, however late an answer comes.
  */
-export function playlistsView(root, m, { reload }) {
+export function playlistsView(root, m) {
   const players = [];
-  const stop = () => players.splice(0).forEach((p) => p.stop());
+  let gone = false;
+  let busy = false;
+  const stopPlayers = () => players.splice(0).forEach((p) => p.stop());
+
+  // The head outlives each redraw of the lists below it, so a button keeps
+  // the keyboard's focus while it works and after.
+  const times = h("p", { class: "cp-small cp-muted" });
+  const working = h("p", { class: "cp-small cp-pl-working", role: "status" });
+  const measure = h("button", { type: "button", class: "cp-refresh", title: "Run the plan tool over every list and keep what it measures" }, icon(ICONS.chart), h("span", {}, "Measure the cuts"));
+  const live = h("button", { type: "button", class: "cp-refresh", title: "Sign in with the Pixoo tool and read the account's own lists" }, icon(ICONS.refresh), h("span", {}, "Read the account's playlists"));
   const box = h("div", { class: "cp-pl" }, h("p", { class: "cp-muted" }, "Reading the playlists…"));
-  root.append(box);
+  root.append(h("div", { class: "cp-pl" }, h("div", { class: "cp-pl-head" }, h("div", {}, times, working), h("div", { class: "cp-row" }, measure, live)), box));
+
+  /** One refresh at a time. The buttons say they are off without losing focus, as `disabled` would. */
+  async function refresh(signIn, doing, done) {
+    if (busy) return;
+    busy = true;
+    working.textContent = doing;
+    for (const b of [measure, live]) b.setAttribute("aria-disabled", "true");
+    try {
+      const r = await api.refreshPlaylists(signIn);
+      const bad = r.problems.length > 0;
+      toast(bad ? `Not all done: ${r.problems.join("; ")}` : done(r), bad ? "warning" : "good", 9000);
+    } catch (e) {
+      toast(`Not done: ${e.message}`, "critical", 12000);
+    }
+    busy = false;
+    working.textContent = "";
+    for (const b of [measure, live]) b.removeAttribute("aria-disabled");
+    if (!gone) await load();
+  }
+
+  measure.addEventListener("click", () => refresh(false, "Measuring every cut; this can take a few minutes…", () => "Measured every cut."));
+  live.addEventListener("click", () => {
+    if (busy) return;
+    dialog({
+      title: "Read the account's playlists?",
+      body: h("div", {}, h("p", {}, "This runs the Pixoo tool's playlist list and show, which sign in with the Keychain."), h("p", { class: "cp-muted" }, "macOS may ask you to allow it. The result is kept, so the page reads nothing from the account until you ask again.")),
+      actions: [
+        { label: "Cancel", onclick: (close) => close() },
+        {
+          label: "Read now",
+          primary: true,
+          onclick: (close) => {
+            close();
+            refresh(true, "Reading the account's playlists, then measuring every cut…", (r) => `Read ${plural(r.live ?? 0, "playlist")} from the account.`);
+          },
+        },
+      ],
+    });
+  });
 
   const draw = (doc) => {
-    stop();
+    stopPlayers();
     box.replaceChildren();
-    const measure = h("button", { type: "button", class: "cp-refresh", title: "Run the flow tool over every list and keep what it measures" }, icon(ICONS.chart), h("span", {}, "Measure the cuts"));
-    const live = h("button", { type: "button", class: "cp-refresh", title: "Sign in with the Pixoo tool and read the account's own lists" }, icon(ICONS.refresh), h("span", {}, "Read the account's playlists"));
-    measure.addEventListener("click", async () => {
-      measure.disabled = true;
-      try {
-        const r = await api.refreshPlaylists(false);
-        toast(r.problems.length ? `Not measured: ${r.problems.join("; ")}` : "Measured every cut.", r.problems.length ? "warning" : "good", 9000);
-      } catch (e) {
-        toast(`Not measured: ${e.message}`, "critical", 12000);
-      }
-      measure.disabled = false;
-      load();
-    });
-    live.addEventListener("click", () =>
-      dialog({
-        title: "Read the account's playlists?",
-        body: h("div", {}, h("p", {}, "This runs the Pixoo tool's playlist list and show, which sign in with the Keychain."), h("p", { class: "cp-muted" }, "macOS may ask you to allow it. The result is kept, so the page reads nothing from the account until you ask again.")),
-        actions: [
-          { label: "Cancel", onclick: (close) => close() },
-          {
-            label: "Read now",
-            primary: true,
-            onclick: async (close) => {
-              close();
-              live.disabled = true;
-              try {
-                const r = await api.refreshPlaylists(true);
-                toast(r.problems.length ? `Read with problems: ${r.problems.join("; ")}` : `Read ${plural(r.live ?? 0, "playlist")} from the account.`, r.problems.length ? "warning" : "good", 9000);
-              } catch (e) {
-                toast(`Not read: ${e.message}`, "critical", 12000);
-              }
-              live.disabled = false;
-              load();
-            },
-          },
-        ],
-      }),
-    );
-    box.append(
-      h(
-        "div",
-        { class: "cp-pl-head" },
-        h(
-          "p",
-          { class: "cp-small cp-muted" },
-          doc.flow ? h("span", {}, "Cuts measured, ", readAt(doc.flow.read_at)) : "Cuts not measured yet",
-          ". ",
-          doc.live_read_at ? h("span", {}, "Account's lists ", readAt(doc.live_read_at), ".") : "Account not read yet.",
-        ),
-        h("div", { class: "cp-row" }, measure, live),
-      ),
+    times.replaceChildren(
+      doc.flow ? readAt(doc.flow.read_at, { prefix: "Cuts ", verb: "measured", ages: false }) : "Cuts not measured yet",
+      ". ",
+      doc.live_read_at ? readAt(doc.live_read_at, { prefix: "Account's lists ", ages: false }) : "Account's lists not read yet",
+      ".",
     );
     if (doc.problems?.length) box.append(h("ul", { class: "cp-warn cp-small cp-pl-problems" }, doc.problems.map((p) => h("li", {}, p))));
     if (!doc.playlists.length && !doc.custom_pages.length) {
@@ -224,11 +227,21 @@ export function playlistsView(root, m, { reload }) {
     }
   };
 
-  const load = () =>
-    api
-      .playlists()
-      .then(draw)
-      .catch((e) => box.replaceChildren(h("p", { class: "cp-warn" }, `Playlists not read: ${e.message}`)));
+  async function load() {
+    let doc = null;
+    let problem = null;
+    try {
+      doc = await api.playlists();
+    } catch (e) {
+      problem = e;
+    }
+    if (gone) return; // a preview drawn now would play on with no page under it
+    if (doc) draw(doc);
+    else box.replaceChildren(h("p", { class: "cp-warn" }, `Playlists not read: ${problem.message}`));
+  }
   load();
-  return stop;
+  return () => {
+    gone = true;
+    stopPlayers();
+  };
 }

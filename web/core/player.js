@@ -39,7 +39,7 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
 
   const screen = h("div", { class: "cp-player-screen", role: "img" });
   const veil = h("div", { class: "cp-player-veil", "aria-hidden": "true" });
-  const title = h("div", { class: "cp-player-title", "aria-live": "polite" });
+  const title = h("div", { class: "cp-player-title" });
   const pos = h("span", { class: "cp-player-pos" });
   const bar = h("div", { class: "cp-player-bar", "aria-hidden": "true" });
   const fill = h("div", { class: "cp-player-fill" });
@@ -47,7 +47,7 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
   const bPlay = h("button", { type: "button", class: "cp-icon-btn" });
   const bPrev = h("button", { type: "button", class: "cp-icon-btn", "aria-label": "Previous design" }, icon(ICONS.left));
   const bNext = h("button", { type: "button", class: "cp-icon-btn", "aria-label": "Next design" }, icon(ICONS.right));
-  const bSound = h("button", { type: "button", class: "cp-icon-btn" });
+  const bSound = h("button", { type: "button", class: "cp-icon-btn", "aria-label": "Sound", "aria-pressed": "false" });
   const el = h(
     "figure",
     { class: "cp-player", "aria-label": label },
@@ -57,6 +57,10 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
   );
 
   const item = () => items[order[at]];
+
+  /** A screen reader hears a title change the person caused, never the player moving on by itself. */
+  const announce = (on) => title.setAttribute("aria-live", on ? "polite" : "off");
+  announce(!playing);
 
   function draw() {
     const it = item();
@@ -85,13 +89,14 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
       screen.append(h("span", { class: "cp-player-empty" }, it?.title ? "No art for this post" : "Not stored yet"));
     }
     screen.setAttribute("aria-label", it?.title || "An item with no title");
-    title.textContent = it?.title || "—";
+    const name = it?.title || "—";
+    if (title.textContent !== name) title.textContent = name;
     pos.textContent = `${order[at] + 1} / ${items.length}`;
     bPlay.replaceChildren(icon(playing ? ICONS.pause : ICONS.play));
     bPlay.setAttribute("aria-label", playing ? "Pause" : "Play");
     bPlay.disabled = still || order.length < 2;
     bSound.replaceChildren(icon(sound ? ICONS.sound : ICONS.mute));
-    bSound.setAttribute("aria-label", sound ? "Sound on (turn off)" : "Sound off (turn on)");
+    bSound.title = sound ? "Sound is on" : "Sound is off";
     bSound.setAttribute("aria-pressed", String(sound));
     tune();
   }
@@ -118,12 +123,13 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
     fill.style.animationDuration = `${seconds}s`;
     void fill.offsetWidth; // restart the progress animation
     fill.classList.add("cp-run");
-    timer = setTimeout(() => go(at + 1), seconds * 1000);
+    timer = setTimeout(() => go(at + 1, false), seconds * 1000);
   }
 
-  function go(next) {
+  function go(next, asked = true) {
     const n = order.length;
     if (!n) return;
+    announce(asked);
     next = ((next % n) + n) % n;
     clearTimeout(fading);
     if (still) {
@@ -142,6 +148,7 @@ export function player(m, items, { seconds = HOLD_S, pingpong = false, soundtrac
 
   bPlay.addEventListener("click", () => {
     playing = !playing;
+    announce(!playing);
     draw();
     schedule();
   });

@@ -229,8 +229,11 @@
 .cp-pl-item a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .cp-pl-thumb { width: 34px; height: 34px; border-radius: 5px; overflow: hidden; display: grid; place-items: center; background: #0c0b0a; }
 .cp-pl-thumb img, .cp-pl-thumb canvas { width: 100%; height: 100%; image-rendering: pixelated; object-fit: cover; }
-.cp-pl-thumb .cp-art-label { color: #8c8c8c; font-size: 10px; }
-.cp-pl-unstored .cp-pl-thumb { opacity: .45; }
+.cp-pl-thumb.cp-art-none { background: var(--surface-2); box-sizing: border-box; border: 1px dashed var(--text-2); }
+.cp-pl-thumb .cp-art-label { color: var(--text-2); font-size: 11px; padding: 0; }
+.cp-pl-unstored .cp-pl-thumb img, .cp-pl-unstored .cp-pl-thumb canvas { opacity: .45; }
+.cp-pl-working:empty { display: none; }
+.cp-pl-head [aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .cp-pl-suggested .cp-pl-thumb { outline: 1px dashed var(--text-2); outline-offset: 1px; }
 .cp-pl-live ul { margin: 4px 0 0; padding-left: 1.2em; }
 @media (max-width: 720px) {

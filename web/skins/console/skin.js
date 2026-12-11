@@ -1607,19 +1607,27 @@ function onKey(e) {
 function playlistsPage(root) {
   const box = h("div", { class: "pl-wrap" });
   root.append(box);
-  playlistsView(box, M, { reload: CTX.reload });
+  return playlistsView(box, M);
 }
 
 const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, inbox: inboxView };
 
+/** A view may return what to call when it goes away. */
+let leaveView = null;
+function leave() {
+  if (typeof leaveView === "function") leaveView();
+  leaveView = null;
+}
+
 function drawView(keepScroll = false) {
   token++;
+  leave();
   hideTip();
   const base = tabOf(R);
   const keep = keepScroll ? el.view.scrollTop : 0;
   el.view.replaceChildren();
   el.view.dataset.view = base;
-  VIEW_FNS[base](el.view);
+  leaveView = VIEW_FNS[base](el.view);
   el.view.scrollTop = keep;
   if (!keepScroll) window.scrollTo(0, 0);
 }
@@ -1710,6 +1718,7 @@ export function mount(root, ctx) {
       else hideDrawer();
     },
     unmount() {
+      leave();
       document.removeEventListener("keydown", onKey);
       hideDrawer();
       closePalette();

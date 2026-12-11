@@ -36,7 +36,11 @@ its own sign-in, in its own keychain item or vault.
   page's button with that choice), never from the hourly job or a page
   view, and its result is kept as a copy in the data directory.
 - A change must also be a JSON `POST` from the page's own origin.
-- Replies and links need `serve --writes`.
+- Replies and links need `serve --writes`. The refresh buttons do not:
+  reading the platforms, measuring the cuts and reading the account's
+  playlists change nothing on a platform, only the copies kept in the data
+  directory. They are `POST`s with the secret from the page's own origin,
+  like any change, and one refresh of the playlists runs at a time.
 - The page's Content-Security-Policy allows scripts and styles from the
   portal only, and forbids framing.
 - Text from the platforms is rendered as text.

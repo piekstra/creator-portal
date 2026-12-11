@@ -6,6 +6,7 @@
 //   #/post/<platform>/<id>       one post
 //   #/calendar[/<yyyy-mm-dd>]    the plan, around a day
 //   #/reception[/<days>]         how the work was received, over 7, 30 or 90 days
+//   #/playlists                  each playlist and custom page, played as the panel plays it
 //   #/inbox                      unanswered comments (reads every platform)
 
 export const VIEWS = ["content", "calendar", "reception", "playlists", "inbox"];

@@ -1038,7 +1038,7 @@ function viewPlaylists(main) {
   add(main, viewHead("Playlists", "Each playlist and custom page played the way the panel plays it, with what its posts have gathered and how big each cut between designs is.", []));
   const body = h("div", { class: "pn-pl" });
   add(main, body);
-  playlistsView(body, M, { reload: CTX.reload });
+  return playlistsView(body, M);
 }
 
 const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, inbox: viewInbox };
@@ -1048,12 +1048,20 @@ let tabsEls = [];
 let modeEl = null;
 let current = null;
 
+/** A view may return what to call when it goes away. */
+let leaveView = null;
+function leave() {
+  if (typeof leaveView === "function") leaveView();
+  leaveView = null;
+}
+
 function render(main, route) {
   hideTip();
+  leave();
   clearInterval(stageTimer);
   const gen = ++seq;
   fill(main);
-  (VIEW_FNS[route.view] || viewContent)(main, route, gen);
+  leaveView = (VIEW_FNS[route.view] || viewContent)(main, route, gen);
 }
 
 export function mount(root, ctx) {
@@ -1118,6 +1126,7 @@ export function mount(root, ctx) {
     },
     unmount() {
       seq++;
+      leave();
       clearInterval(stageTimer);
       clearTimeout(resizeT);
       window.removeEventListener("resize", onResize);

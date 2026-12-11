@@ -30,7 +30,8 @@ why it is built this way; read it first.
   ledgers and watcher files come from config paths.
 - **Platform calls go through the platform's tool.** The portal holds no
   token, calls no platform API itself, and takes the per-platform lock for
-  every call it makes.
+  every call it makes. (`pixoo tune render` is not such a call: it makes a
+  sound file offline, with no account, network or Keychain.)
 - **Unreported is not zero.** A count a platform does not report is null in
   the store, in every document and in the page. Never default it to 0.
 - **History is never invented.** A view shows the age of each number and
@@ -50,7 +51,11 @@ why it is built this way; read it first.
   style: the CSP forbids them and must stay strict.
 - **Every request is checked** in `server.rs`: Host, secret, Origin and
   `--writes`. A new route goes behind the same `gate`. A route that changes
-  anything is a `POST` and checks `writes`.
+  anything is a `POST`. One that changes what a platform holds (a reply) or
+  what a person decided (a link) also checks `writes`. One that only reads
+  again and keeps what it read (`/api/snapshot`, `/api/playlists/refresh`)
+  does not: a read-only portal can still be brought up to date, and only
+  when a person presses its button.
 - **The store migrates forward only.** Never edit a migration that has
   shipped; append the next one. `Store::open` copies the file before each
   migration and refuses a schema newer than it knows.

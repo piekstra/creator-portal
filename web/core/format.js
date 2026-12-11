@@ -78,9 +78,9 @@ export const hourLabel = (iso, withDay = true) =>
   when(iso, withDay ? { month: "short", day: "numeric", hour: "numeric" } : { hour: "numeric" });
 
 /** "as of 9 AM · 12 min ago": the reading time every number carries. */
-export function asOf(iso) {
-  if (!iso) return "never read";
-  return `read ${when(iso, { hour: "numeric", minute: "2-digit" })} · ${ago(iso)}`;
+export function asOf(iso, verb = "read") {
+  if (!iso) return `never ${verb}`;
+  return `${verb} ${when(iso, { hour: "numeric", minute: "2-digit" })} · ${ago(iso)}`;
 }
 
 export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);

@@ -243,18 +243,18 @@ fn last_line(s: &str) -> String {
         .collect()
 }
 
-/// The portal's lock on one platform's calls: an exclusive advisory lock on
-/// `<data>/locks/<platform>.lock`, released when dropped.
-pub struct PlatformLock {
+/// An exclusive advisory lock on `<data>/locks/<name>.lock`, across threads
+/// and processes, released when dropped.
+pub struct FileLock {
     _file: File,
 }
 
-impl PlatformLock {
+impl FileLock {
     /// Wait up to `wait` for the lock; `Ok(None)` when it stayed taken.
-    pub fn acquire(data: &Path, platform: &str, wait: Duration) -> Result<Option<Self>, CliError> {
+    pub fn acquire(data: &Path, name: &str, wait: Duration) -> Result<Option<Self>, CliError> {
         let dir = paths::locks(data);
         paths::ensure_private_dir(&dir)?;
-        let path = dir.join(format!("{}.lock", safe_name(platform)));
+        let path = dir.join(format!("{}.lock", safe_name(name)));
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -264,7 +264,7 @@ impl PlatformLock {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(PlatformLock { _file: file })),
+                Ok(()) => return Ok(Some(FileLock { _file: file })),
                 Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
@@ -277,6 +277,18 @@ impl PlatformLock {
                 }
             }
         }
+    }
+}
+
+/// The portal's lock on one platform's calls.
+pub struct PlatformLock {
+    _lock: FileLock,
+}
+
+impl PlatformLock {
+    /// Wait up to `wait` for the lock; `Ok(None)` when it stayed taken.
+    pub fn acquire(data: &Path, platform: &str, wait: Duration) -> Result<Option<Self>, CliError> {
+        Ok(FileLock::acquire(data, platform, wait)?.map(|l| PlatformLock { _lock: l }))
     }
 }
 

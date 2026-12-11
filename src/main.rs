@@ -218,8 +218,9 @@ enum ConfigCmd {
     Show,
     /// Print the settings file's path.
     Path,
-    /// Set a key (an empty value clears it). `art` and `art_face` take
-    /// path templates with `{slug}`, separated by commas.
+    /// Set a key (an empty value clears it). `art`, `art_face` and
+    /// `flow_tool` take comma-separated values: path templates with
+    /// `{slug}` for the first two, a program then its arguments for the last.
     Set { key: String, value: String },
 }
 

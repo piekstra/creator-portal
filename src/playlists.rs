@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
@@ -24,18 +25,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{self, Config};
-use crate::runner::{self, Outcome};
+use crate::runner::{self, FileLock, Outcome, PlatformLock};
 use crate::store::{self, Store};
 use crate::views::{self, PostRow, Records};
 
 pub const PLAN_SCHEMA: &str = "pixoo-playlists/v1";
 pub const LIBRARY_SCHEMA: &str = "pixoo-design-playlists/v1";
 pub const FLOW_SCHEMA: &str = "pixoo-studio-flow/v1";
+/// The kept copy of the account's lists.
+const LIVE_SCHEMA: &str = "creator-portal-playlists-live/v1";
 const LIVE_FILE: &str = "playlists-live.json";
 const FLOW_FILE: &str = "playlists-flow.json";
 const POSTS_FILE: &str = "playlists-posts.json";
+/// One refresh of the kept copies at a time, and one tune rendered at a
+/// time. The underscore keeps both apart from any platform's lock.
+const REFRESH_LOCK: &str = "_playlists";
+const TUNES_LOCK: &str = "_tunes";
 const LIVE_TIMEOUT: Duration = Duration::from_secs(90);
 const FLOW_TIMEOUT: Duration = Duration::from_secs(600);
+const TUNE_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---- the plan's file and the library's ------------------------------------------
 
@@ -200,6 +208,9 @@ pub struct Live {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
     pub items: usize,
+    /// The tool read only part of this list, so `missing` may be beyond it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// In the plan, not on the account.
     pub missing: Vec<Named>,
     /// On the account, not in the plan.
@@ -327,18 +338,62 @@ fn totals(items: &[Item]) -> Totals {
     t
 }
 
-/// The account's lists as last read, by name.
-fn read_live(data: &Path) -> Option<(String, Vec<Value>)> {
-    let v = read_json(&data.join(LIVE_FILE)).ok()?;
-    Some((
-        v["read_at"].as_str()?.to_string(),
-        v["lists"].as_array()?.clone(),
-    ))
+/// The account's lists as last read.
+#[derive(Debug)]
+struct KeptLive {
+    read_at: String,
+    lists: Vec<Value>,
+    /// The account has more lists than the tool read.
+    truncated: bool,
 }
 
-fn read_flow(data: &Path) -> Option<Value> {
-    let v = read_json(&data.join(FLOW_FILE)).ok()?;
-    (v["doc"]["schema"] == FLOW_SCHEMA).then_some(v)
+/// A kept copy that cannot be used, and how to get one that can.
+fn unusable(path: &Path, why: impl std::fmt::Display, again: &str) -> String {
+    format!("{}: {why}; {again}", path.display())
+}
+
+/// `None` when the account was never read; an error when the copy is there
+/// and cannot be used, so it is not taken for never read.
+fn read_live(data: &Path) -> Result<Option<KeptLive>, String> {
+    const AGAIN: &str = "read the account's playlists again";
+    let path = data.join(LIVE_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let v = read_json(&path).map_err(|e| format!("{e}; {AGAIN}"))?;
+    if v["schema"] != LIVE_SCHEMA {
+        return Err(unusable(
+            &path,
+            format!("schema {}, expected {LIVE_SCHEMA}", v["schema"]),
+            AGAIN,
+        ));
+    }
+    match (v["read_at"].as_str(), v["lists"].as_array()) {
+        (Some(at), Some(lists)) => Ok(Some(KeptLive {
+            read_at: at.to_string(),
+            lists: lists.clone(),
+            truncated: v["truncated"] == true,
+        })),
+        _ => Err(unusable(&path, "no reading time or lists in it", AGAIN)),
+    }
+}
+
+/// The flow document as last measured, by the same rule.
+fn read_flow(data: &Path) -> Result<Option<Value>, String> {
+    const AGAIN: &str = "measure the cuts again";
+    let path = data.join(FLOW_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let v = read_json(&path).map_err(|e| format!("{e}; {AGAIN}"))?;
+    if v["doc"]["schema"] != FLOW_SCHEMA {
+        return Err(unusable(
+            &path,
+            format!("schema {}, expected {FLOW_SCHEMA}", v["doc"]["schema"]),
+            AGAIN,
+        ));
+    }
+    Ok(Some(v))
 }
 
 /// The playlists view: never runs a tool.
@@ -407,8 +462,19 @@ pub fn view(
             }
             None => BTreeMap::new(),
         };
-    let live = read_live(data);
-    let flow = read_flow(data);
+    let live = read_live(data).unwrap_or_else(|e| {
+        out.problems.push(e);
+        None
+    });
+    let flow = read_flow(data).unwrap_or_else(|e| {
+        out.problems.push(e);
+        None
+    });
+    if live.as_ref().is_some_and(|l| l.truncated) {
+        out.problems.push(
+            "the account has more playlists than were read: one shown as not on it may be".into(),
+        );
+    }
     if let Some(f) = &flow {
         out.flow = Some(FlowMeta {
             read_at: f["read_at"].as_str().unwrap_or_default().to_string(),
@@ -435,8 +501,8 @@ pub fn view(
     for pl in &plan.playlists {
         let its = items(&pl.name, &pl.items);
         let lib = library.get(&pl.name.trim().to_lowercase());
-        let live_list = live.as_ref().and_then(|(_, lists)| {
-            lists
+        let live_list = live.as_ref().and_then(|l| {
+            l.lists
                 .iter()
                 .find(|l| l["name"].as_str().map(str::trim) == Some(pl.name.trim()))
         });
@@ -456,6 +522,7 @@ pub fn view(
                 play_id: l["play_id"].as_i64()?,
                 count: l["count"].as_i64(),
                 items: on.len(),
+                truncated: l["truncated"] == true,
                 missing: its
                     .iter()
                     .filter_map(|i| Some((i.post_id.as_deref()?, i)))
@@ -502,7 +569,7 @@ pub fn view(
         });
     }
     out.problems.extend(problems);
-    out.live_read_at = live.map(|(at, _)| at);
+    out.live_read_at = live.map(|l| l.read_at);
     Ok(out)
 }
 
@@ -519,11 +586,27 @@ pub struct Refreshed {
     pub problems: Vec<String>,
 }
 
+/// Write a kept copy whole or not at all. The temporary file's name is this
+/// call's own, so two writers never share one.
 fn write_atomic(path: &Path, v: &Value) -> Result<(), CliError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default())
+    static N: AtomicU64 = AtomicU64::new(0);
+    let failed = |e: &dyn std::fmt::Display| CliError::Other(format!("{}: {e}", path.display()));
+    let bytes = serde_json::to_vec_pretty(v).map_err(|e| failed(&e))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("kept.json");
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&tmp, bytes)
         .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| CliError::Other(format!("{}: {e}", path.display())))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            failed(&e)
+        })
 }
 
 fn pixoo(cfg: &Config) -> Result<PathBuf, String> {
@@ -545,9 +628,18 @@ fn call(program: &Path, args: &[&str], timeout: Duration) -> Result<Value, Strin
 }
 
 /// Read the account's lists with the platform tool. It signs in with the
-/// Keychain, so this runs only when a person asks, at the screen.
-fn refresh_live(cfg: &Config, data: &Path) -> Result<usize, String> {
+/// Keychain, so this runs only when a person asks, at the screen. It holds
+/// the platform's lock throughout, as every signed-in call does, so it never
+/// overlaps the hourly snapshot or a reply.
+fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, String> {
     let pixoo = pixoo(cfg)?;
+    let platform = cfg.watcher_platform();
+    let Some(_lock) = PlatformLock::acquire(data, &platform, wait).map_err(|e| e.to_string())?
+    else {
+        return Err(format!(
+            "busy: another of the portal's calls to {platform} is running; ask again when it is done"
+        ));
+    };
     let list = call(&pixoo, &["playlist", "list", "--json"], LIVE_TIMEOUT)?;
     if list["schema"] != "pixoo-playlist-list/v1" {
         return Err(format!("playlist list: schema {}", list["schema"]));
@@ -567,7 +659,12 @@ fn refresh_live(cfg: &Config, data: &Path) -> Result<usize, String> {
     let n = lists.len();
     write_atomic(
         &data.join(LIVE_FILE),
-        &json!({"read_at": store::now(), "lists": lists, "truncated": list["truncated"]}),
+        &json!({
+            "schema": LIVE_SCHEMA,
+            "read_at": store::now(),
+            "lists": lists,
+            "truncated": list["truncated"] == true,
+        }),
     )
     .map_err(|e| e.to_string())?;
     Ok(n)
@@ -662,20 +759,36 @@ fn refresh_flow(cfg: &Config, store: &Store, rec: &Records, data: &Path) -> Resu
 }
 
 /// Refresh the kept copies: the flow document always (no sign-in), the
-/// account's lists only with `live`.
+/// account's lists only with `live`. One refresh runs at a time; a second
+/// is told so rather than made to wait out a measurement.
 pub fn refresh(cfg: &Config, store: &Store, rec: &Records, data: &Path, live: bool) -> Refreshed {
     let mut r = Refreshed {
         live: None,
         flow: None,
         problems: Vec::new(),
     };
+    let _lock = match FileLock::acquire(data, REFRESH_LOCK, Duration::from_secs(1)) {
+        Ok(Some(l)) => l,
+        Ok(None) => {
+            r.problems.push(
+                "busy: the playlists are being refreshed already; ask again when that is done"
+                    .into(),
+            );
+            return r;
+        }
+        Err(e) => {
+            r.problems.push(e.to_string());
+            return r;
+        }
+    };
     if live {
-        match refresh_live(cfg, data) {
+        match refresh_live(cfg, data, crate::inbox::LOCK_WAIT) {
             Ok(n) => r.live = Some(n),
             Err(e) => r.problems.push(e),
         }
     }
-    if !cfg.flow_tool.is_empty() {
+    // Asked only for the account's lists, a missing plan tool is no problem.
+    if !(live && cfg.flow_tool.is_empty()) {
         match refresh_flow(cfg, store, rec, data) {
             Ok(x) => r.flow = Some(x),
             Err(e) => r.problems.push(e),
@@ -693,8 +806,10 @@ pub fn valid_tune(id: &str) -> bool {
 }
 
 /// A tune rendered to a WAV in the data directory, rendering it the first
-/// time with `pixoo tune render` (offline: no sign-in). `None` when the tune
-/// does not exist.
+/// time with `pixoo tune render`. That call synthesises the tune offline: it
+/// reaches no network, no account and no Keychain, so it takes no platform
+/// lock. One renders at a time, so requests for the same tune render it once.
+/// `None` when the tune does not exist.
 pub fn tune(cfg: &Config, data: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     if !valid_tune(id) {
         return Ok(None);
@@ -706,6 +821,14 @@ pub fn tune(cfg: &Config, data: &Path, id: &str) -> Result<Option<PathBuf>, Stri
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let pixoo = pixoo(cfg)?;
+    let Some(_lock) =
+        FileLock::acquire(data, TUNES_LOCK, TUNE_TIMEOUT * 2).map_err(|e| e.to_string())?
+    else {
+        return Err(format!("pixoo tune render {id}: busy rendering another"));
+    };
+    if wav.is_file() {
+        return Ok(Some(wav)); // rendered while this one waited
+    }
     let tmp = dir.join(format!("{id}.part.wav"));
     let args = [
         "tune".to_string(),
@@ -718,7 +841,7 @@ pub fn tune(cfg: &Config, data: &Path, id: &str) -> Result<Option<PathBuf>, Stri
         "--".into(),
         id.to_string(),
     ];
-    match runner::run(&pixoo, &args, Duration::from_secs(60)) {
+    match runner::run(&pixoo, &args, TUNE_TIMEOUT) {
         Outcome::Ok(_) => {
             std::fs::rename(&tmp, &wav).map_err(|e| format!("{}: {e}", wav.display()))?;
             Ok(Some(wav))
@@ -830,6 +953,136 @@ mod tests {
             Some("2026-12-10T09:00:00Z"),
             "the oldest reading"
         );
+    }
+
+    /// A data directory, and settings whose Pixoo tool is the stand-in. It
+    /// logs each call beside itself, so it is linked into the directory.
+    fn stand_in() -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("pixoo.sh");
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/playlists/pixoo.sh"
+        );
+        std::os::unix::fs::symlink(fixture, &tool).unwrap();
+        let cfg = Config {
+            pixoo: Some(tool.display().to_string()),
+            ..Config::default()
+        };
+        (dir, cfg)
+    }
+
+    fn calls(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_tune_renders_once_however_many_ask_at_once() {
+        let (d, cfg) = stand_in();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let wav = tune(&cfg, d.path(), "example-tune").unwrap().unwrap();
+                    assert!(std::fs::read(wav).unwrap().starts_with(b"RIFF"));
+                });
+            }
+        });
+        assert!(tune(&cfg, d.path(), "example-tune").unwrap().is_some());
+        assert_eq!(calls(d.path()), 1, "one render, then the kept copy");
+        assert_eq!(files(&d.path().join("tunes")), ["example-tune.wav"]);
+    }
+
+    #[test]
+    fn a_tune_that_fails_or_is_unknown_keeps_nothing() {
+        let (d, cfg) = stand_in();
+        let e = tune(&cfg, d.path(), "broken-tune").unwrap_err();
+        assert!(e.contains("the render stopped"), "{e}");
+        assert_eq!(tune(&cfg, d.path(), "no-such-tune"), Ok(None));
+        assert!(files(&d.path().join("tunes")).is_empty(), "no partial file");
+        assert!(tune(&cfg, d.path(), "broken-tune").is_err());
+        assert_eq!(calls(d.path()), 3, "a failure is not kept: asked again");
+    }
+
+    #[test]
+    fn a_kept_copy_that_cannot_be_used_is_not_taken_for_never_read() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(read_live(d.path()).unwrap().is_none());
+        assert!(read_flow(d.path()).unwrap().is_none());
+        for text in [
+            "",
+            "{\"read_at\": ",
+            "{}",
+            r#"{"schema": "creator-portal-playlists-live/v9", "doc": {"schema": "pixoo-studio-flow/v9"}}"#,
+        ] {
+            std::fs::write(d.path().join(LIVE_FILE), text).unwrap();
+            std::fs::write(d.path().join(FLOW_FILE), text).unwrap();
+            let e = read_live(d.path()).expect_err(text);
+            assert!(e.contains("read the account's playlists again"), "{e}");
+            let e = read_flow(d.path()).expect_err(text);
+            assert!(e.contains("measure the cuts again"), "{e}");
+        }
+        write_atomic(
+            &d.path().join(LIVE_FILE),
+            &json!({"schema": LIVE_SCHEMA, "read_at": "2026-12-09T15:05:00Z", "lists": [], "truncated": true}),
+        )
+        .unwrap();
+        let live = read_live(d.path()).unwrap().unwrap();
+        assert_eq!(live.read_at, "2026-12-09T15:05:00Z");
+        assert!(live.truncated);
+    }
+
+    #[test]
+    fn writers_of_one_copy_never_share_a_temporary_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(FLOW_FILE);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        write_atomic(path, &json!({"n": n, "pad": "x".repeat(4096)})).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(read_json(&path).unwrap()["n"].is_i64());
+        assert_eq!(files(d.path()), [FLOW_FILE], "nothing left behind");
+    }
+
+    #[test]
+    fn a_refresh_waits_for_no_other_and_the_account_read_holds_the_platform() {
+        let (d, cfg) = stand_in();
+        let store = Store::open(d.path()).unwrap();
+        let rec = views::records(&cfg, &store).unwrap();
+        {
+            let _other = FileLock::acquire(d.path(), REFRESH_LOCK, Duration::ZERO)
+                .unwrap()
+                .unwrap();
+            let r = refresh(&cfg, &store, &rec, d.path(), true);
+            assert!(r.problems[0].starts_with("busy"), "{:?}", r.problems);
+            assert!(r.live.is_none());
+        }
+        {
+            let _snapshot = PlatformLock::acquire(d.path(), "divoom", Duration::ZERO)
+                .unwrap()
+                .unwrap();
+            let e = refresh_live(&cfg, d.path(), Duration::ZERO).unwrap_err();
+            assert!(e.starts_with("busy"), "{e}");
+        }
+        assert_eq!(calls(d.path()), 0, "neither ran the tool");
     }
 
     #[test]

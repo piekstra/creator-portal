@@ -21,6 +21,7 @@ case "$1 $2" in
       esac
       shift
     done
+    [ "$id" = broken-tune ] && { printf 'RIFF' > "$out"; echo '{"error":{"code":"failed","message":"the render stopped"}}'; exit 1; }
     [ "$id" = example-tune ] || { echo '{"error":{"code":"not_found","message":"no tune named that"}}'; exit 4; }
     printf 'RIFF\044\000\000\000WAVEexample' > "$out"
     echo '{"schema":"pixoo-tune-render/v1"}' ;;

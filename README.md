@@ -30,7 +30,7 @@ workspace of sortable tables, sparklines and a command palette (⌘K); and
 **Panel**, each design in a device bezel with its numbers as read-outs.
 Every view has an address (`#/content`, `#/design/<slug>`,
 `#/post/<platform>/<id>`, `#/calendar/<date>`, `#/reception/<days>`,
-`#/inbox`), so a link from one look opens in another. The Inbox reads every
+`#/playlists`, `#/inbox`), so a link from one look opens in another. The Inbox reads every
 platform only when you open it and say so.
 
 A count a platform does not report shows as "—" and is stored as null,
