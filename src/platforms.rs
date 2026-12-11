@@ -227,7 +227,8 @@ impl Cli {
 
     /// The newest `limit` posts, from lists of at most `most`: after the
     /// first, each is of the posts up to the day the last one ended on. The
-    /// posts of that day come twice, and are kept once.
+    /// posts of that day come twice, and are kept once. No post is passed
+    /// over: meta's `--until` is a UTC day, and takes in the whole of it.
     fn posts_in_pages(&self, limit: u32, most: u32) -> Result<(Vec<Post>, Vec<String>), Problem> {
         let mut posts: Vec<Post> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
@@ -264,13 +265,24 @@ impl Cli {
             if !more {
                 break;
             }
-            if oldest.is_none() || oldest == until {
+            let Some(day) = oldest else {
                 warnings.push(format!(
-                    "more than {most} posts in one day: some older ones are not read"
+                    "no time on the posts to read past: only the newest {} are read",
+                    posts.len()
                 ));
                 break;
+            };
+            if until.as_ref() == Some(&day) {
+                // The same day again. If the tool does not say there are
+                // more, that was all of them.
+                if !cut.is_empty() {
+                    warnings.push(format!(
+                        "more than {most} posts in one day: some older ones are not read"
+                    ));
+                }
+                break;
             }
-            until = oldest;
+            until = Some(day);
         }
         Ok((posts, warnings))
     }
@@ -621,7 +633,6 @@ mod tests {
     /// The platform `name` as the portal is set up to read it, through a
     /// stand-in for its tool that has `posts` of them, `a_day` a day.
     fn stand_in(dir: &std::path::Path, name: &str, posts: usize, a_day: usize) -> Cli {
-        use std::os::unix::fs::PermissionsExt;
         let mut cfg = crate::config::Config::default_platforms()
             .into_iter()
             .find(|p| p.name == name)
@@ -631,8 +642,9 @@ mod tests {
             "/tests/fixtures/fake-meta/cli.sh"
         );
         let tool = dir.join(&cfg.program);
-        std::fs::copy(script, &tool).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linked, not copied: Linux runs no file another thread's fork may
+        // still hold open for writing.
+        std::os::unix::fs::symlink(script, &tool).unwrap();
         let newest: jiff::Timestamp = "2026-12-10T23:00:00Z".parse().unwrap();
         let lines: String = (0..posts)
             .map(|n| {
@@ -703,6 +715,40 @@ mod tests {
             warnings,
             ["more than 100 posts in one day: some older ones are not read"]
         );
+    }
+
+    #[test]
+    fn a_full_day_that_is_all_there_is_is_not_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "threads", 100, 100);
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!((posts.len(), asked(d.path()).len()), (100, 2));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn posts_with_no_time_cannot_be_read_past() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "instagram", 0, 1);
+        let lines: String = (0..130).map(|n| format!("{}\n", 900_000 + n)).collect();
+        std::fs::write(d.path().join("posts"), lines).unwrap();
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!((posts.len(), asked(d.path()).len()), (100, 1));
+        assert_eq!(
+            warnings,
+            ["no time on the posts to read past: only the newest 100 are read"]
+        );
+    }
+
+    #[test]
+    fn a_page_that_fails_leaves_no_part_of_the_list() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "facebook", 230, 3);
+        std::fs::write(d.path().join("fail-past-the-first"), "").unwrap();
+        let problem = cli.posts(200).unwrap_err();
+        assert_eq!(problem.state, "failed");
+        assert!(problem.detail.contains("504"), "{}", problem.detail);
+        assert_eq!(asked(d.path()).len(), 2, "and it is not tried again");
     }
 
     #[test]
