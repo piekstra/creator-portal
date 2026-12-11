@@ -8,10 +8,13 @@
 //! for reads only, so its history starts now. A document that does not
 //! parse makes that platform unavailable; the others go on.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pk_cli_social::{kind, schema, Account, Comment, Paged, Post, Unanswered, Waiting, PROFILE};
+use pk_cli_social::{
+    kind, schema, Account, Comment, ListWarning, Paged, Post, Unanswered, Waiting, PROFILE,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -185,29 +188,10 @@ impl Cli {
     pub fn posts(&self, limit: u32) -> Result<PostsRead, Problem> {
         match self.mode {
             Mode::Social => {
-                let limit = limit.to_string();
-                let list: Paged<Post> = self.read(
-                    &["posts", "list"],
-                    &["--limit", &limit],
-                    &[],
-                    schema::POST_LIST,
-                )?;
-                let warnings = list
-                    .warnings
-                    .iter()
-                    .map(|w| format!("{}: {}", w.code, w.message))
-                    .collect();
-                let mut warnings: Vec<String> = warnings;
-                if list.next_cursor.is_some() {
-                    warnings.push(format!(
-                        "more than {limit} posts: only the newest {limit} are read"
-                    ));
-                }
-                let posts = list
-                    .items
-                    .into_iter()
-                    .filter(|p| p.platform == self.cfg.name)
-                    .collect();
+                let (posts, warnings) = match self.most_posts() {
+                    Some(most) if most < limit => self.posts_in_pages(limit, most)?,
+                    _ => self.posts_at_once(limit)?,
+                };
                 Ok((posts, Vec::new(), warnings))
             }
             Mode::PixooCommunity => {
@@ -219,6 +203,97 @@ impl Cli {
                 }
             }
         }
+    }
+
+    /// The most posts one `posts list` gives: meta refuses to be asked for
+    /// more than 100. None for the tools that take any number.
+    fn most_posts(&self) -> Option<u32> {
+        std::path::Path::new(&self.cfg.program)
+            .file_stem()
+            .is_some_and(|n| n == "meta")
+            .then_some(100)
+    }
+
+    /// The newest `limit` posts, from one list.
+    fn posts_at_once(&self, limit: u32) -> Result<(Vec<Post>, Vec<String>), Problem> {
+        let list = self.post_list(limit, None)?;
+        let mut warnings: Vec<String> = list.warnings.iter().map(said).collect();
+        if list.next_cursor.is_some() {
+            warnings.push(only_the_newest(limit));
+        }
+        let ours = |p: &Post| p.platform == self.cfg.name;
+        Ok((list.items.into_iter().filter(ours).collect(), warnings))
+    }
+
+    /// The newest `limit` posts, from lists of at most `most`: after the
+    /// first, each is of the posts up to the day the last one ended on. The
+    /// posts of that day come twice, and are kept once. No post is passed
+    /// over: meta's `--until` is a UTC day, and takes in the whole of it.
+    fn posts_in_pages(&self, limit: u32, most: u32) -> Result<(Vec<Post>, Vec<String>), Problem> {
+        let mut posts: Vec<Post> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        let mut kept: HashSet<String> = HashSet::new();
+        let mut until: Option<String> = None;
+        loop {
+            let list = self.post_list(most, until.as_deref())?;
+            // That there are more is for the next page to answer.
+            let (cut, others): (Vec<_>, Vec<_>) =
+                list.warnings.iter().partition(|w| w.code == "more-posts");
+            for w in others.into_iter().map(said) {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+            }
+            let more = !cut.is_empty() || list.items.len() >= most as usize;
+            let times = list.items.iter().filter_map(|p| p.published_at.as_deref());
+            let oldest = times
+                .filter_map(|at| at.parse::<jiff::Timestamp>().ok())
+                .min()
+                .map(|at| at.to_zoned(jiff::tz::TimeZone::UTC).date().to_string());
+            for p in list.items {
+                if p.platform == self.cfg.name && kept.insert(p.id.clone()) {
+                    posts.push(p);
+                }
+            }
+
+            let room = (limit as usize).checked_sub(posts.len());
+            if room.is_none() || (room == Some(0) && more) {
+                posts.truncate(limit as usize);
+                warnings.push(only_the_newest(limit));
+                break;
+            }
+            if !more {
+                break;
+            }
+            let Some(day) = oldest else {
+                warnings.push(format!(
+                    "no time on the posts to read past: only the newest {} are read",
+                    posts.len()
+                ));
+                break;
+            };
+            if until.as_ref() == Some(&day) {
+                // The same day again. If the tool does not say there are
+                // more, that was all of them.
+                if !cut.is_empty() {
+                    warnings.push(format!(
+                        "more than {most} posts in one day: some older ones are not read"
+                    ));
+                }
+                break;
+            }
+            until = Some(day);
+        }
+        Ok((posts, warnings))
+    }
+
+    fn post_list(&self, limit: u32, until: Option<&str>) -> Result<Paged<Post>, Problem> {
+        let limit = limit.to_string();
+        let mut flags = vec!["--limit", limit.as_str()];
+        if let Some(day) = until {
+            flags.extend(["--until", day]);
+        }
+        self.read(&["posts", "list"], &flags, &[], schema::POST_LIST)
     }
 
     /// The comments waiting for an answer, read fresh.
@@ -306,6 +381,14 @@ impl Cli {
             timeout,
         )
     }
+}
+
+fn said(w: &ListWarning) -> String {
+    format!("{}: {}", w.code, w.message)
+}
+
+fn only_the_newest(limit: u32) -> String {
+    format!("more than {limit} posts: only the newest {limit} are read")
 }
 
 /// One post's comments, as many as the tool read.
@@ -545,5 +628,136 @@ mod tests {
             .contains("expected post-list/v1"));
         let bad = serde_json::json!({"schema": "post-list/v1", "items": [{"id": 1}]});
         assert!(parse::<Paged<Post>>(&bad, schema::POST_LIST).is_err());
+    }
+
+    /// The platform `name` as the portal is set up to read it, through a
+    /// stand-in for its tool that has `posts` of them, `a_day` a day.
+    fn stand_in(dir: &std::path::Path, name: &str, posts: usize, a_day: usize) -> Cli {
+        let mut cfg = crate::config::Config::default_platforms()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap();
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fake-meta/cli.sh"
+        );
+        let tool = dir.join(&cfg.program);
+        // Linked, not copied: Linux runs no file another thread's fork may
+        // still hold open for writing.
+        std::os::unix::fs::symlink(script, &tool).unwrap();
+        let newest: jiff::Timestamp = "2026-12-10T23:00:00Z".parse().unwrap();
+        let lines: String = (0..posts)
+            .map(|n| {
+                let back = (n / a_day * 24 * 60 + n % a_day) as i64;
+                let at = newest - jiff::SignedDuration::from_mins(back);
+                format!("{} {at}\n", 900_000 + n)
+            })
+            .collect();
+        std::fs::write(dir.join("posts"), lines).unwrap();
+        cfg.program = tool.display().to_string();
+        Cli::probe(&cfg).unwrap()
+    }
+
+    /// What the stand-in was asked for: each call of `posts list`.
+    fn asked(dir: &std::path::Path) -> Vec<String> {
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        let lists = calls.lines().filter(|c| c.starts_with("posts list"));
+        lists.map(str::to_string).collect()
+    }
+
+    #[test]
+    fn meta_is_never_asked_for_more_posts_than_it_gives() {
+        let default = crate::config::Config::default().post_limit();
+        for name in ["instagram", "facebook", "threads"] {
+            for (limit, has, calls) in [
+                (default, 1, 1),
+                (default, 100, 2),
+                (default, 130, 2),
+                (default, 230, 3),
+                (1000, 230, 3),
+                (100, 230, 1),
+                (40, 230, 1),
+            ] {
+                let d = tempfile::tempdir().unwrap();
+                let cli = stand_in(d.path(), name, has, 3);
+                let (posts, _, warnings) = cli.posts(limit).unwrap();
+                let case = format!("{name}: {limit} of {has}");
+
+                let want = has.min(limit as usize);
+                let ids: Vec<&str> = posts.iter().map(|p| p.id.as_str()).collect();
+                let newest: Vec<String> = (0..want).map(|n| (900_000 + n).to_string()).collect();
+                assert_eq!(ids, newest, "{case}");
+                assert_eq!(warnings.is_empty(), has == want, "{case}: {warnings:?}");
+
+                let asked = asked(d.path());
+                assert_eq!(asked.len(), calls, "{case}: {asked:?}");
+                let most = limit.min(100);
+                let first = format!("posts list --json --platform {name} --limit {most}");
+                assert_eq!(asked[0], first, "{case}");
+                for next in &asked[1..] {
+                    assert!(
+                        next.starts_with(&format!("{first} --until 2026-")),
+                        "{next}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_day_of_more_posts_than_one_answer_holds_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "threads", 150, 150);
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!(posts.len(), 100);
+        assert_eq!(asked(d.path()).len(), 2, "and it does not go round");
+        assert_eq!(
+            warnings,
+            ["more than 100 posts in one day: some older ones are not read"]
+        );
+    }
+
+    #[test]
+    fn a_full_day_that_is_all_there_is_is_not_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "threads", 100, 100);
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!((posts.len(), asked(d.path()).len()), (100, 2));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn posts_with_no_time_cannot_be_read_past() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "instagram", 0, 1);
+        let lines: String = (0..130).map(|n| format!("{}\n", 900_000 + n)).collect();
+        std::fs::write(d.path().join("posts"), lines).unwrap();
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!((posts.len(), asked(d.path()).len()), (100, 1));
+        assert_eq!(
+            warnings,
+            ["no time on the posts to read past: only the newest 100 are read"]
+        );
+    }
+
+    #[test]
+    fn a_page_that_fails_leaves_no_part_of_the_list() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "facebook", 230, 3);
+        std::fs::write(d.path().join("fail-past-the-first"), "").unwrap();
+        let problem = cli.posts(200).unwrap_err();
+        assert_eq!(problem.state, "failed");
+        assert!(problem.detail.contains("504"), "{}", problem.detail);
+        assert_eq!(asked(d.path()).len(), 2, "and it is not tried again");
+    }
+
+    #[test]
+    fn a_tool_that_takes_any_number_is_asked_once() {
+        let d = tempfile::tempdir().unwrap();
+        let cli = stand_in(d.path(), "youtube", 230, 3);
+        let (posts, _, warnings) = cli.posts(200).unwrap();
+        assert_eq!(posts.len(), 200);
+        assert_eq!(asked(d.path()), ["posts list --json --limit 200"]);
+        assert_eq!(warnings, ["more-posts: more posts than --limit 200"]);
     }
 }

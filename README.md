@@ -66,7 +66,9 @@ Divoom history can start before it is updated.
 
 The portal calls `accounts list`, `posts list --limit N`,
 `comments unanswered`, `comments list <post>` and
-`comments reply <post> <comment> <text>`. Each tool keeps its own sign-in
+`comments reply <post> <comment> <text>`. `meta` lists at most 100 posts at
+a time, so the portal asks it again, with `--until <day>`, for older ones;
+it cannot read past a day of more than 100. Each tool keeps its own sign-in
 and renews it under its own lock. The portal's lock covers only the
 portal's own calls: one lock per platform, with a bounded wait that ends
 in "busy".
