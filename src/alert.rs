@@ -172,25 +172,39 @@ fn approved_as(path: &Path, lead: &[String]) -> String {
     serde_json::to_string(&all).expect("strings serialize")
 }
 
-/// The alert tool a scheduled run may call: none when `alert_command` is
-/// not set, and the reason when it may not be called.
-fn unattended(cfg: &Config, store: &Store) -> Result<Option<PathBuf>, String> {
-    let Some((program, lead)) = cfg.alert_command.split_first() else {
+/// The program of `cmd`, the setting kept under `key`, that a scheduled
+/// run may call: none when it is not set, and the reason when it may not
+/// be called (`allow_with` is the command that allows it at the screen).
+pub(crate) fn allowed(
+    cmd: &[String],
+    key: &str,
+    allow_with: &str,
+    store: &Store,
+) -> Result<Option<PathBuf>, String> {
+    let Some((program, lead)) = cmd.split_first() else {
         return Ok(None);
     };
     let path = runner::resolve(program).ok_or_else(|| format!("{program} is not installed"))?;
-    let allowed = store
-        .accepted_binary(BINARY_KEY)
-        .map_err(|e| e.to_string())?;
+    let allowed = store.accepted_binary(key).map_err(|e| e.to_string())?;
     match allowed {
-        Some((cmd, hash)) if cmd == approved_as(&path, lead) && hash == runner::cdhash(&path) => {
+        Some((c, hash)) if c == approved_as(&path, lead) && hash == runner::cdhash(&path) => {
             Ok(Some(path))
         }
         _ => Err(format!(
-            "this alert_command (this build of {program}, with these arguments) has not run here at the \
-             screen yet; its first keychain read may ask for permission. Run `creator-portal alert` at the screen"
+            "this {key} (this build of {program}, with these arguments) has not run here at the \
+             screen yet; its first keychain read may ask for permission. Run `{allow_with}` at the screen"
         )),
     }
+}
+
+/// The alert tool a scheduled run may call.
+fn unattended(cfg: &Config, store: &Store) -> Result<Option<PathBuf>, String> {
+    allowed(
+        &cfg.alert_command,
+        BINARY_KEY,
+        "creator-portal alert",
+        store,
+    )
 }
 
 /// What the alerts last told through this `alert_command`, and why a
@@ -224,7 +238,7 @@ fn keep_told(store: &Store, k: &Kept) -> Result<(), CliError> {
 const MAX_CARDS: usize = 10;
 
 /// How a platform's name reads in a card's header.
-fn display_name(platform: &str) -> String {
+pub(crate) fn display_name(platform: &str) -> String {
     match platform {
         "divoom" => "Divoom".into(),
         "instagram" => "Instagram".into(),
@@ -237,7 +251,7 @@ fn display_name(platform: &str) -> String {
 }
 
 /// Text from elsewhere, safe in Slack's mrkdwn.
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -245,7 +259,7 @@ fn escape(s: &str) -> String {
 
 /// An hour as Slack shows a date: in each reader's own time zone, with the
 /// hour as given where a client cannot.
-fn slack_date(hour: &str) -> String {
+pub(crate) fn slack_date(hour: &str) -> String {
     match hour.parse::<jiff::Timestamp>() {
         Ok(t) => format!(
             "<!date^{}^{{date_short_pretty}} at {{time}}|{hour}>",
@@ -255,11 +269,11 @@ fn slack_date(hour: &str) -> String {
     }
 }
 
-fn header(text: &str) -> Value {
+pub(crate) fn header(text: &str) -> Value {
     json!({"type": "header", "text": {"type": "plain_text", "text": text, "emoji": true}})
 }
 
-fn mrkdwn(text: String) -> Value {
+pub(crate) fn mrkdwn(text: String) -> Value {
     json!({"type": "mrkdwn", "text": text})
 }
 
@@ -343,7 +357,7 @@ fn sweep_stale_cards(dir: &Path) {
 /// that cannot be staged is left out and the text goes alone, said in the
 /// note returned. The error says why the call failed, and whether it ran
 /// out of time.
-fn call(
+pub(crate) fn call(
     path: &Path,
     lead: &[String],
     text: &str,
@@ -509,20 +523,33 @@ pub fn send_now(
     store: &Store,
     text: &str,
 ) -> Result<(PathBuf, Option<String>), CliError> {
-    let Some((program, lead)) = cfg.alert_command.split_first() else {
-        return Err(CliError::Usage(
-            "no alert_command: `creator-portal config set alert_command <program>,<argument>,…` \
+    let card = cfg.alert_blocks.then(|| test_blocks(text));
+    send_and_allow(&cfg.alert_command, BINARY_KEY, store, text, card.as_ref())
+}
+
+/// At the screen: send `text` (and `blocks`) through `cmd`, the setting
+/// kept under `key`, and once it has gone let scheduled runs call that
+/// exact command. Returns the program, and a note when the card was left
+/// out.
+pub(crate) fn send_and_allow(
+    cmd: &[String],
+    key: &str,
+    store: &Store,
+    text: &str,
+    blocks: Option<&Value>,
+) -> Result<(PathBuf, Option<String>), CliError> {
+    let Some((program, lead)) = cmd.split_first() else {
+        return Err(CliError::Usage(format!(
+            "no {key}: `creator-portal config set {key} <program>,<argument>,…` \
              (the message is added as the last argument)"
-                .into(),
-        ));
+        )));
     };
     let path = runner::resolve(program)
         .ok_or_else(|| CliError::NotFound(format!("{program} is not installed")))?;
-    let card = cfg.alert_blocks.then(|| test_blocks(text));
-    let skipped = call(&path, lead, text, card.as_ref(), &store.dir)
-        .map_err(|(why, _)| CliError::Upstream(why))?;
+    let skipped =
+        call(&path, lead, text, blocks, &store.dir).map_err(|(why, _)| CliError::Upstream(why))?;
     store.accept_binary(
-        BINARY_KEY,
+        key,
         &approved_as(&path, lead),
         runner::cdhash(&path).as_deref(),
     )?;

@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 mod alert;
 mod art;
 mod config;
+mod followers;
 mod import;
 mod inbox;
 mod kept;
@@ -154,6 +155,16 @@ enum Command {
     Alert {
         /// The message (default: a short test).
         text: Option<String>,
+    },
+    /// Each platform's followers at its latest reading, and the change over
+    /// a day and over seven days, as the daily card gives them.
+    Followers {
+        /// Send the card through `followers_command` now, at the screen, and
+        /// allow scheduled snapshots to run that exact command (this build
+        /// of the program, with these arguments: its first keychain read may
+        /// ask). Run it again after changing any argument.
+        #[arg(long)]
+        send: bool,
     },
     /// Copy the snapshot store to the backups folder now.
     Backup,
@@ -431,6 +442,19 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         eprintln!("warning: alert: {e}{again}");
                     }
                 }
+                if let Some(f) = &r.followers {
+                    if f.sent {
+                        println!("followers card sent for {}", f.day);
+                    }
+                    if let Some(e) = &f.error {
+                        let again = if f.sent || f.unchanged {
+                            ""
+                        } else {
+                            "; the next scheduled run today tries again"
+                        };
+                        eprintln!("warning: followers card: {e}{again}");
+                    }
+                }
                 if let Some(b) = &r.backup {
                     println!("backup: {b}");
                 }
@@ -443,7 +467,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let st = views::status(&cfg, &store)?;
             let sched = schedule::status(&schedule::SNAPSHOT).ok();
             let alerts = alert::status(&cfg, &store);
-            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "alerts": alerts, "platforms": st});
+            let card = followers::status(&cfg, &store);
+            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "alerts": alerts, "followers_card": card, "platforms": st});
             output::emit(json_mode, "creator-portal-status", doc, |_| {
                 println!("data: {}", store.dir.display());
                 if let Some(s) = &sched {
@@ -489,6 +514,31 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     }
                     if let Some(e) = a["told_error"].as_str() {
                         println!("alerts: {e}");
+                    }
+                }
+                if let Some(f) = &card {
+                    let hour = f["hour"].as_u64().unwrap_or_default();
+                    match f["detail"].as_str() {
+                        None => println!(
+                            "followers card: daily from {hour}:00 through {}",
+                            f["program"].as_str().unwrap_or("")
+                        ),
+                        Some(why) => println!("followers card: not sent: {why}"),
+                    }
+                    if let Some(last) = f["last"].as_object() {
+                        let error = last
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(|e| format!(": {e}"))
+                            .unwrap_or_default();
+                        println!(
+                            "followers card: {} on {}{error}",
+                            last["outcome"].as_str().unwrap_or(""),
+                            last["day"].as_str().unwrap_or("")
+                        );
+                    }
+                    if let Some(e) = f["kept_error"].as_str() {
+                        println!("followers card: {e}");
                     }
                 }
                 let rows: Vec<Value> = st
@@ -778,6 +828,42 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         "{platform}: {}",
                         if held { "hold lifted" } else { "was not held" }
                     );
+                },
+            );
+            Ok(())
+        }
+        Command::Followers { send } => {
+            let cfg = config::load(cfg_path)?;
+            let store = open_store()?;
+            let rows = followers::report(&cfg, &store)?;
+            let mut sent = None;
+            if *send {
+                let now = jiff::Zoned::now();
+                sent = Some(followers::send_now(&cfg, &store, &rows, &now)?);
+            }
+            let program = sent.as_ref().map(|(p, _)| p.display().to_string());
+            let note = sent.as_ref().and_then(|(_, n)| n.clone());
+            output::emit(
+                json_mode,
+                "creator-portal-followers",
+                json!({"platforms": rows, "changed": followers::changed(&rows),
+                       "text": followers::text(&rows), "blocks": followers::blocks(&rows),
+                       "sent": program.is_some(), "program": program, "note": note}),
+                |_| {
+                    println!("{}", followers::table(&rows));
+                    for r in &rows {
+                        if let Some(at) = &r.at {
+                            println!("{}: read {at}", r.platform);
+                        }
+                    }
+                    if let Some(p) = &program {
+                        println!(
+                            "sent through {p}; scheduled snapshots send the day's card through it"
+                        );
+                    }
+                    if let Some(n) = &note {
+                        eprintln!("warning: {n}");
+                    }
                 },
             );
             Ok(())
