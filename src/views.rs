@@ -29,8 +29,8 @@ const STALE_GRACE_HOURS: i64 = 2;
 pub struct PlatformStatus {
     pub platform: String,
     pub program: String,
-    /// Hours between its scheduled reads.
-    pub every: u32,
+    /// Hours between its scheduled reads (`read_every`).
+    pub read_every: u32,
     /// `ok`, `stale` (the last good snapshot is older than its pace and two
     /// hours more: three hours for an hourly platform),
     /// `held` (waits for a person), `signin` (the sign-in needs renewing),
@@ -105,7 +105,7 @@ pub fn status(cfg: &Config, store: &Store) -> Result<Vec<PlatformStatus>, CliErr
         out.push(PlatformStatus {
             platform: p.name.clone(),
             program: p.program.clone(),
-            every,
+            read_every: every,
             state,
             detail,
             last_ok: last_ok.as_ref().map(|l| l.0.clone()),

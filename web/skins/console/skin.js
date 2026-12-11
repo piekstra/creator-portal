@@ -335,7 +335,7 @@ function postRow(p, { indent = false, linkCol = false, sparkCells }) {
     h("td", { title: p.published_at || undefined }, p.published_at ? when(p.published_at) : h("span", { class: "muted" }, "not published")),
     ...METRICS.map((mt) => h("td", { class: "num" }, num(p.counts?.[mt]))),
     spark,
-    h("td", { class: ["asof-cell", old ? "stale" : ""], title: p.as_of ? `Read ${when(p.as_of)}${old ? ": older than 3 hours" : ""}` : "Never read" }, ago(p.as_of)),
+    h("td", { class: ["asof-cell", old ? "stale" : ""], title: p.as_of ? `Read ${when(p.as_of)}${old ? `: older than ${paceOf(p.platform) + 2} hours` : ""}` : "Never read" }, ago(p.as_of)),
     linkCol
       ? h(
           "td",
@@ -566,7 +566,7 @@ function contentView(root) {
         "div",
         { class: "table-foot" },
         h("span", {}, `${plural(shown, "post")} shown`),
-        h("span", {}, `${plural(staleN, "post")} read more than 3 hours ago (marked) · — means the platform does not report it`),
+        h("span", {}, `${plural(staleN, "post")} read more than two hours past their platform's pace (marked) · — means the platform does not report it`),
       ),
     );
     if (!shown) holder.prepend(h("div", { class: "empty-row" }, "No post matches."));

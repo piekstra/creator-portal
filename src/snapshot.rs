@@ -140,12 +140,29 @@ fn one(
         })
     };
 
-    if !opts.again && store.hour_done(&p.name, hour)? {
-        return Ok(result(
-            &p.name,
-            "skipped",
-            Some("this hour is already stored".into()),
-        ));
+    // Whether this run leaves the platform alone: its hour is stored, or a
+    // platform read every few hours is not due in a scheduled run (counted
+    // from the last hour its tool was called, by any run). Asked again once
+    // the lock is held, since another run may have called it meanwhile.
+    let not_due = |store: &Store| -> Result<Option<PlatformResult>, CliError> {
+        if !opts.again && store.hour_done(&p.name, hour)? {
+            let why = "this hour is already stored".to_string();
+            return Ok(Some(result(&p.name, "skipped", Some(why))));
+        }
+        let every = cfg.every(p);
+        if opts.scheduled && every > 1 {
+            let last = store.last_call_hour(&p.name)?;
+            if let Some(next) = last.and_then(|h| later(&h, every)) {
+                if next.as_str() > hour {
+                    let why = format!("read every {every} hours; next at {next}");
+                    return Ok(Some(result(&p.name, "skipped", Some(why))));
+                }
+            }
+        }
+        Ok(None)
+    };
+    if let Some(r) = not_due(store)? {
+        return Ok(r);
     }
     // A watcher that already reads this platform's counts every hour is
     // the source while its log is current: the portal imports it (in
@@ -169,23 +186,6 @@ fn one(
                     record(store, &r)?;
                     return Ok(r);
                 }
-            }
-        }
-    }
-    // A platform read every few hours waits its turn in a scheduled run,
-    // counted from the last hour its tool was called, by any run.
-    let every = cfg.every(p);
-    if opts.scheduled && every > 1 {
-        if let Some(next) = store
-            .last_call_hour(&p.name)?
-            .and_then(|h| later(&h, every))
-        {
-            if next.as_str() > hour {
-                return Ok(result(
-                    &p.name,
-                    "skipped",
-                    Some(format!("read every {every} hours; next at {next}")),
-                ));
             }
         }
     }
@@ -241,6 +241,9 @@ fn one(
         record(store, &r)?;
         return Ok(r);
     };
+    if let Some(r) = not_due(store)? {
+        return Ok(r);
+    }
 
     let read = (|| -> Result<(Cli, crate::platforms::PostsRead), Problem> {
         let cli = Cli::probe(p)?;
@@ -378,11 +381,32 @@ esac"#;
         assert_eq!(states[1].0, "ok", "an hourly platform is read as before");
         // Its numbers are not stale while it waits its turn.
         let st = crate::views::status(&cfg, &store).unwrap();
-        assert_eq!((st[0].state.as_str(), st[0].every), ("ok", 6));
-        assert_eq!((st[1].state.as_str(), st[1].every), ("ok", 1));
+        assert_eq!((st[0].state.as_str(), st[0].read_every), ("ok", 6));
+        assert_eq!((st[1].state.as_str(), st[1].read_every), ("ok", 1));
 
         let (_, states) = store_after("six-hours", 6);
         assert_eq!((states[0].0.as_str(), states[1].0.as_str()), ("ok", "ok"));
+
+        // A watcher's import calls no tool, so it does not count as one.
+        let store = Store::open(&d.path().join("watcher")).unwrap();
+        for (hours, mode) in [(6, None), (1, Some("watcher"))] {
+            let at = jiff::Timestamp::now().to_string();
+            store
+                .record_run(&RunRecord {
+                    platform: "youtube".into(),
+                    hour: ago(hours),
+                    started_at: at.clone(),
+                    finished_at: at,
+                    state: "ok".into(),
+                    detail: None,
+                    cli_version: None,
+                    mode: mode.map(String::from),
+                    posts: None,
+                    scheduled: true,
+                })
+                .unwrap();
+        }
+        assert_eq!(store.last_call_hour("youtube").unwrap(), Some(ago(6)));
 
         // A run at the screen reads it whenever asked.
         let mut store = store_after("at-the-screen", 1).0;

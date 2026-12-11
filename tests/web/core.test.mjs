@@ -35,7 +35,7 @@ test("a reading over three hours old is stale; times are against the pinned cloc
 
 test("a platform read every few hours is stale two hours past its pace, not three hours", () => {
   f.pinNow(Date.parse("2026-12-10T12:00:00Z"));
-  f.setPaces([{ platform: "instagram", every: 6 }, { platform: "divoom", every: 1 }]);
+  f.setPaces([{ platform: "instagram", read_every: 6 }, { platform: "divoom", read_every: 1 }]);
   assert.equal(f.paceOf("instagram"), 6);
   assert.equal(f.paceOf("tiktok"), 1, "a platform the status does not name is hourly");
   assert.equal(f.paceOfAll([{ platform: "divoom" }, { platform: "instagram" }]), 6);

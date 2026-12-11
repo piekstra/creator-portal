@@ -54,7 +54,7 @@ export const pinNow = (ms) => {
 // does not say. A reading is stale once it is two hours past its pace.
 let paces = {};
 export const setPaces = (platforms) => {
-  paces = Object.fromEntries((platforms || []).map((p) => [p.platform, p.every || 1]));
+  paces = Object.fromEntries((platforms || []).map((p) => [p.platform, p.read_every || 1]));
 };
 export const paceOf = (platform) => paces[platform] || 1;
 /** The slowest pace among platform names or posts. */

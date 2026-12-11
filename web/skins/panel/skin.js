@@ -205,9 +205,9 @@ function drawChannels(box) {
       const hasPosts = M.posts.some((x) => x.platform === p.platform);
       let sub;
       if (!hasPosts && starts[p.platform]) sub = startLabel(p.platform);
-      else if (["ok", "stale", "skipped"].includes(p.state)) sub = readAt(p.last_ok, { every: p.every || 1 });
+      else if (["ok", "stale", "skipped"].includes(p.state)) sub = readAt(p.last_ok, { every: p.read_every || 1 });
       else if (p.state === "held") sub = hasPosts ? "runs once at the screen" : startLabel(p.platform);
-      else sub = p.last_ok ? readAt(p.last_ok, { prefix: "last ", every: p.every || 1 }) : "no reading yet";
+      else sub = p.last_ok ? readAt(p.last_ok, { prefix: "last ", every: p.read_every || 1 }) : "no reading yet";
       return h("div", { class: "pn-channel", title: p.detail || undefined }, platDot(p.platform), h("span", { class: "pn-ch-name" }, pname(p.platform)), h("span", { class: "pn-ch-state" }, stateBadge(p.state)), h("span", { class: "pn-ch-sub" }, sub));
     }),
   );

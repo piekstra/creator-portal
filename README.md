@@ -352,7 +352,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `watcher_stats`, `watcher_platform` | That watcher's counts log (JSON lines, `{"v": 1, "at", "followers", "posts": [...]}`), imported by each snapshot and used in place of the portal's own read while it is current; the platform it watches (default `divoom`) |
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
-| `read_every` | Hours between a platform's scheduled reads, 1 to 24, as `platform=hours` separated by commas (default 6 for the platforms read through `meta`, 1 for the rest) |
+| `read_every` | Hours between a platform's scheduled reads, 1 to 24, as `platform=hours` separated by commas (default 6 for the platforms whose program is named `meta`, 1 for the rest; a wrapper under another name needs it set) |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
 | `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
