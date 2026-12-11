@@ -63,6 +63,9 @@ pub struct SnapshotRun {
     /// A scheduled run's news, and whether `alert_command` sent it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert: Option<crate::alert::Sent>,
+    /// A scheduled run's daily followers card, when it was due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub followers: Option<crate::followers::Sent>,
 }
 
 /// How old a watcher's counts log may be and still stand in for the
@@ -106,10 +109,14 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     }
     let backup = store.daily_backup()?.map(|p| p.display().to_string());
     // Only unattended: a person at the screen sees the run's results.
-    let alert = if opts.scheduled {
-        crate::alert::after_run(cfg, store, &hour, &out)
+    let (alert, followers) = if opts.scheduled {
+        let local = t.to_zoned(jiff::tz::TimeZone::system());
+        (
+            crate::alert::after_run(cfg, store, &hour, &out),
+            crate::followers::after_run(cfg, store, &local),
+        )
     } else {
-        None
+        (None, None)
     };
     Ok(SnapshotRun {
         hour,
@@ -119,6 +126,7 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
         imported,
         import_error,
         alert,
+        followers,
     })
 }
 
@@ -768,6 +776,84 @@ printf '%s' "$last" > "$0.text""#,
             .filter(|n| n.starts_with(".alert-blocks"))
             .collect();
         assert!(left.is_empty(), "the blocks file is removed: {left:?}");
+    }
+
+    #[test]
+    fn a_scheduled_run_sends_the_day_s_followers_card_after_reading() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(d.path(), "yt", SOCIAL);
+        let tool = fake_cli(
+            d.path(),
+            "notify",
+            r#"cat > "$0.stdin"
+for a; do last=$a; done
+printf '%s' "$last" > "$0.text""#,
+        );
+        let read = |ext: &str| {
+            std::fs::read_to_string(format!("{}.{ext}", tool.display())).unwrap_or_default()
+        };
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        cfg.set("followers_command", &tool.display().to_string())
+            .unwrap();
+        cfg.set("followers_blocks", "on").unwrap();
+        // Due from midnight, so whatever the hour the test runs at.
+        cfg.set("followers_hour", "0").unwrap();
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        store
+            .accept_binary(
+                "youtube",
+                &yt.display().to_string(),
+                runner::cdhash(&yt).as_deref(),
+            )
+            .unwrap();
+        // A reading a day before this run's.
+        let day_before = hour_of(jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24));
+        store
+            .conn
+            .execute(
+                "INSERT INTO account_counts (platform, account_id, hour, at, followers) VALUES ('youtube', 'c1', ?1, ?1, 1)",
+                rusqlite::params![day_before],
+            )
+            .unwrap();
+        let opts = |scheduled| Options {
+            scheduled,
+            again: true,
+            only: vec![],
+        };
+
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert!(r.followers.is_none(), "a run at the screen sends nothing");
+        let r = run(&cfg, &mut store, &opts(true)).unwrap();
+        let f = r.followers.unwrap();
+        assert!(!f.sent);
+        assert!(f.error.unwrap().contains("followers --send"));
+
+        store
+            .accept_binary(
+                "followers_command",
+                &serde_json::to_string(&[tool.display().to_string()]).unwrap(),
+                runner::cdhash(&tool).as_deref(),
+            )
+            .unwrap();
+        let r = run(&cfg, &mut store, &opts(true)).unwrap();
+        assert!(r.followers.unwrap().sent);
+        assert!(
+            read("text").starts_with("Followers today:\nYouTube: 3 (1 day +2, 7 days —; read "),
+            "this run's own reading: {}",
+            read("text")
+        );
+        let card: serde_json::Value = serde_json::from_str(&read("stdin")).unwrap();
+        assert_eq!(card[0]["text"]["text"], "Followers today");
+        assert!(
+            run(&cfg, &mut store, &opts(true))
+                .unwrap()
+                .followers
+                .is_none(),
+            "once a day"
+        );
     }
 
     #[test]

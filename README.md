@@ -182,6 +182,36 @@ card cannot be written to the data directory.
   last attempt went: its run's hour, its platforms, and why it was not
   sent.
 
+### Followers card
+
+Once a day a scheduled run can send each platform's followers through a
+second tool: set `followers_command` the way `alert_command` is set, for
+another channel say, and add `--blocks-stdin,--no-unfurl` and
+`creator-portal config set followers_blocks on` for a Slack card.
+`creator-portal followers` prints the same table and sends nothing.
+
+| Platform | Followers | 1 day | 7 days |
+|---|---|---|---|
+| Each configured platform | At its latest reading | Against the newest reading a day before that one | Against the newest reading 7 days before it |
+
+- A change compares two readings the store holds. The earlier one is no
+  more than the platform's pace plus 2 hours older than a day (or 7) before
+  the latest. When there is none, or a count was not reported, the change
+  is a dash, never 0, and nothing is filled in.
+- Under the table, when each platform was last read (in each reader's own
+  time zone on Slack), and which platforms are read every few hours.
+- It goes from the first scheduled run at or after `followers_hour`, local
+  time (default 20), once a day. A day on which no platform's count changed
+  over the day sends nothing. A send that fails is tried by the next
+  scheduled run that day, and does not fail the run.
+- A scheduled run calls only the command that has run here at the screen:
+  run `creator-portal followers --send` after setting `followers_command`,
+  after changing any of it, and after the tool is rebuilt. Sent from
+  `followers_hour` on, that is the day's card. `--json` gives the rows,
+  the text and the card.
+- `creator-portal status` says whether the card can be sent and how the
+  last day's attempt went.
+
 ## Playlists
 
 The plan's `playlists.json` is the source of each playlist's name,
@@ -410,6 +440,9 @@ Settings live in `~/.config/creator-portal/config.json`
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
 | `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
 | `alert_blocks` | `on` to also give that tool the alert as Slack Block Kit cards on its standard input, for `slck … --blocks-stdin` (default `off`) |
+| `followers_command` | The tool the daily followers card goes through, set like `alert_command` (see [Followers card](#followers-card)) |
+| `followers_blocks` | `on` to also give that tool the card as Slack Block Kit on its standard input (default `off`) |
+| `followers_hour` | The local hour, 0 to 23, from which a scheduled run sends the day's card (default 20) |
 | `pixoo` | The Pixoo tool (default `pixoo`): `playlist list`/`show` for the account's lists, only with `playlists refresh --live`, and `tune render` for tunes, which needs no sign-in |
 | `art`, `art_face` | Where each design's drawing and its clock-face version are: path templates with `{slug}` for the design, separated by commas, tried in order (for example `~/designs/gallery/{slug}-art.gif`). GIF, PNG, WebP or JPEG; the page shows them, and `publish` puts a 64 by 64 copy of each GIF in the phone copy |
 
@@ -459,6 +492,7 @@ any later ledger or calendar entry for the post outranks it.
 | `publish status`, `publish schedule install \| remove \| status` | When it was last uploaded; its own hourly job |
 | `drive login \| status \| logout \| folder …` | The Google sign-in and folder the phone copy is uploaded with |
 | `alert [text]` | Send a message through `alert_command` now, and let scheduled runs run that exact command (this build of the program, with these arguments); run it again after changing any argument |
+| `followers [--send]` | Each platform's followers and their change over 1 and 7 days. `--send` sends the card through `followers_command` now and lets scheduled runs run that exact command |
 | `config show \| path \| set`, `ledger list \| add \| remove` | Settings |
 | `info`, `completions <shell>` | Family conventions |
 

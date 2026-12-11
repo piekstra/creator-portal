@@ -125,6 +125,19 @@ pub struct Config {
     /// Block Kit array, for `slck … --blocks-stdin`: a card per platform.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alert_blocks: bool,
+    /// The program, then its arguments, that a scheduled snapshot runs once
+    /// a day with each platform's followers; the message is added as the
+    /// last argument (`followers.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followers_command: Vec<String>,
+    /// Also give that command the followers as a Slack Block Kit card on
+    /// its standard input, for `slck … --blocks-stdin`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followers_blocks: bool,
+    /// The local hour, 0-23, from which the day's followers go: the first
+    /// scheduled run at or after it sends them. Default 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers_hour: Option<u8>,
     /// The folder on the owner's Google Drive the phone copy goes to
     /// (`gdrive:<profile>/<folder id>`), used only by `publish`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,7 +155,8 @@ pub const META_EVERY: u32 = 6;
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
                         port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
-                        pixoo, phone_drive, alert_command, alert_blocks";
+                        pixoo, phone_drive, alert_command, alert_blocks, \
+                        followers_command, followers_blocks, followers_hour";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -191,6 +205,11 @@ impl Config {
         self.port.unwrap_or(DEFAULT_PORT)
     }
 
+    pub fn followers_hour(&self) -> u8 {
+        self.followers_hour
+            .unwrap_or(crate::followers::DEFAULT_HOUR)
+    }
+
     pub fn post_limit(&self) -> u32 {
         self.post_limit.unwrap_or(DEFAULT_POST_LIMIT)
     }
@@ -235,17 +254,17 @@ impl Config {
                 }
                 self.phone_drive = text(value);
             }
-            "flow_tool" | "alert_command" => {
+            "flow_tool" | "alert_command" | "followers_command" => {
                 let items = value
                     .split(',')
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .map(str::to_string)
                     .collect();
-                if key == "flow_tool" {
-                    self.flow_tool = items
-                } else {
-                    self.alert_command = items
+                match key {
+                    "flow_tool" => self.flow_tool = items,
+                    "alert_command" => self.alert_command = items,
+                    _ => self.followers_command = items,
                 }
             }
             "watcher_log" => self.watcher_log = text(value),
@@ -281,15 +300,24 @@ impl Config {
                 }
                 self.read_every = every;
             }
-            "alert_blocks" => {
-                self.alert_blocks = match value {
+            "alert_blocks" | "followers_blocks" => {
+                let on = match value {
                     "on" | "true" | "yes" => true,
                     "off" | "false" | "no" | "" => false,
-                    v => {
-                        return Err(CliError::Usage(format!(
-                            "alert_blocks is on or off, not {v}"
-                        )))
-                    }
+                    v => return Err(CliError::Usage(format!("{key} is on or off, not {v}"))),
+                };
+                if key == "alert_blocks" {
+                    self.alert_blocks = on
+                } else {
+                    self.followers_blocks = on
+                }
+            }
+            "followers_hour" => {
+                self.followers_hour = match value {
+                    "" => None,
+                    v => Some(v.parse().ok().filter(|h: &u8| *h < 24).ok_or_else(|| {
+                        CliError::Usage(format!("followers_hour is a local hour, 0-23, not {v}"))
+                    })?),
                 }
             }
             "post_limit" => {
@@ -395,6 +423,23 @@ mod tests {
         }
         c.set("read_every", "").unwrap();
         assert!(c.read_every.is_empty());
+    }
+
+    #[test]
+    fn the_followers_card_has_its_own_command_switch_and_hour() {
+        let mut c = Config::default();
+        assert_eq!(c.followers_hour(), 20);
+        c.set("followers_command", "notify, send, community")
+            .unwrap();
+        assert_eq!(c.followers_command, ["notify", "send", "community"]);
+        assert!(c.alert_command.is_empty());
+        c.set("followers_blocks", "on").unwrap();
+        assert!(c.followers_blocks && !c.alert_blocks);
+        c.set("followers_hour", "7").unwrap();
+        assert_eq!(c.followers_hour(), 7);
+        assert!(c.set("followers_hour", "24").is_err());
+        c.set("followers_hour", "").unwrap();
+        assert_eq!(c.followers_hour(), 20);
     }
 
     #[test]

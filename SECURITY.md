@@ -103,6 +103,14 @@ Nothing is sent unless you set `alert_command` (README, "Alerts").
   signature, and the same arguments. A call that runs out of time (30
   seconds) loses that permission.
 
+The daily followers card follows the same rules through its own setting,
+`followers_command`, allowed with `creator-portal followers --send`.
+Nothing is sent unless it is set. It passes, once a day, each platform's
+follower count, its change over 1 and 7 days, and when each platform was
+last read. With `followers_blocks` on, the same goes as a Block Kit card
+on standard input, through a file in the data directory removed after the
+call.
+
 ## Replies
 
 A reply is sent only after a preview, which runs the platform tool's own
