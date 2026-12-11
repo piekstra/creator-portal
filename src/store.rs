@@ -602,8 +602,8 @@ pub struct RunRecord {
     pub hour: String,
     pub started_at: String,
     pub finished_at: String,
-    /// `ok`, `signin` (the sign-in needs renewing), `held` (waits for a
-    /// person), `unavailable` (no `social/v1`, or output that does not
+    /// `ok`, `signin` (the sign-in needs renewing), `blocked` (the platform
+    /// has blocked the app), `held` (waits for a person), `unavailable` (no `social/v1`, or output that does not
     /// match), `missing` (not installed), `busy`, `failed`.
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]

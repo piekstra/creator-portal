@@ -34,7 +34,7 @@ pub struct PlatformStatus {
     /// `ok`, `stale` (the last good snapshot is older than its pace and two
     /// hours more: three hours for an hourly platform),
     /// `held` (waits for a person), `signin` (the sign-in needs renewing),
-    /// `unavailable`, `missing`, `busy`, `timeout`, `failed`, `never`.
+    /// `blocked` (the platform has blocked the app), `unavailable`, `missing`, `busy`, `timeout`, `failed`, `never`.
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
