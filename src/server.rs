@@ -145,23 +145,50 @@ fn header(name: &str, value: &str) -> Header {
 /// can leave a new one in line behind others that are all still open (its
 /// pool counts a thread as free until it has woken to take its work). A
 /// browser keeps its connections open, so a page could wait forever. A
-/// connection that carries one request is in nobody's way. tiny_http drops
-/// a `Connection` header put on the response, so it is put in here.
+/// connection that carries one request is in nobody's way.
+///
+/// This is `Request::respond` with one header more, which tiny_http would
+/// drop from the response. Cargo.toml holds tiny_http at the version this
+/// was written against; use `respond` again once its pool is fixed.
 fn send<R: Read>(req: Request, resp: Response<R>) {
-    let mut out = Vec::new();
     let version = req.http_version().clone();
+    let asked = req.headers().to_vec();
     let head_only = *req.method() == Method::Head;
-    let printed = resp.raw_print(&mut out, version, req.headers(), head_only, None);
-    let Some(status_line) = out.windows(2).position(|w| w == b"\r\n") else {
-        return;
+    let mut to = Closing {
+        to: req.into_writer(),
+        told: false,
     };
-    if printed.is_err() {
-        return; // dropping the request answers 500
+    // A client that left before its answer is nothing to act on.
+    let _ = resp
+        .raw_print(&mut to, version, &asked, head_only, None)
+        .and_then(|()| to.flush());
+}
+
+/// Passes a response through, with `Connection: close` after its first line.
+struct Closing<W> {
+    to: W,
+    told: bool,
+}
+
+impl<W: Write> Write for Closing<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.told {
+            return self.to.write(buf);
+        }
+        let Some(end) = buf.iter().position(|b| *b == b'\n') else {
+            return self.to.write(buf);
+        };
+        let (line, rest) = buf.split_at(end + 1);
+        self.to.write_all(line)?;
+        self.to.write_all(b"Connection: close\r\n")?;
+        self.told = true;
+        self.to.write_all(rest)?;
+        Ok(buf.len())
     }
-    let after = status_line + 2;
-    out.splice(after..after, *b"Connection: close\r\n");
-    let mut to = req.into_writer();
-    let _ = to.write_all(&out).and_then(|()| to.flush());
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
 }
 
 fn respond(req: Request, status: u16, content_type: &str, body: String) {
