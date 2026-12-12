@@ -575,7 +575,8 @@ fn pixoo(cfg: &Config) -> Result<PathBuf, String> {
 /// Keychain, so this runs only when a person asks, at the screen. It holds
 /// the platform's lock throughout, as every signed-in call does, so it never
 /// overlaps the hourly snapshot or a reply. The tool is given the profile
-/// of the platform whose lists these are.
+/// of the platform whose lists these are, also when that platform is
+/// disabled, and the very tool that reads them says whose account it is.
 fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, String> {
     let pixoo = pixoo(cfg)?;
     let platform = cfg.watcher_platform();
@@ -586,7 +587,12 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
         ));
     };
     let named = cfg.profile(&platform);
-    if let (Some(_), Ok(p)) = (&named, cfg.platform(&platform)) {
+    if let Some(name) = &named {
+        let mut listed = cfg.listed().into_iter();
+        let mut p = listed.find(|p| p.name == platform).ok_or_else(|| {
+            format!("{platform} has the profile `{name}` but is not in the platform list, so whose lists these are cannot be told")
+        })?;
+        p.program = pixoo.display().to_string();
         Cli::probe(&p)
             .and_then(|cli| profile::check(&cli, data))
             .map_err(|p| p.detail)?;

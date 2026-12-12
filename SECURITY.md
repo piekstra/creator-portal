@@ -6,7 +6,6 @@
 |---|---|
 | Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list, the profile name each platform's tool is given, the alert and followers commands | `~/.config/creator-portal/config.json` |
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
-| Which profile name was last found to be the account stored for a platform, and when | `profiles/<platform>.json` in the data directory |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
 | How many Divoom calls each of the last two weeks' hours made beyond the posts, and the tool's message when one was refused | `extra/<platform>.json` in the data directory |
 | Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read, by you or, with `phone_people`, by the hourly snapshot. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
@@ -116,8 +115,11 @@ way that could raise a Keychain dialog.
   asks. Only when that build read its key with grant `always`, and named
   itself by the same code signature as the binary found, does the job
   accept it and read the platform. An answer that names no build, or a
-  binary whose signature cannot be read, is not taken. Any other answer, or none in 30 seconds, holds the platform
-  until a run at the screen.
+  binary whose signature cannot be read, is not taken. Any other answer, or
+  none in 30 seconds, holds the platform until a run at the screen. A tool
+  that refuses the profile (missing, unknown, or too old for `--profile`) has
+  read no key and is not held: the platform shows as "Profile to set", and
+  the next run that is due asks again the same way.
 - **A call that runs out of time** holds its platform the same way.
 - **The alert and followers commands** are called only as they last ran at
   the screen (below).
@@ -158,7 +160,8 @@ call.
 A reply is sent only after a preview, which runs the platform tool's own
 dry run, and a confirmation of exactly that reply. The tool's `--force`
 is passed for that one action and nothing else. With a profile set, a reply
-goes out only when that profile is the account whose posts are stored.
+goes out only when the tool, asked just before, says that profile is the
+account whose posts are stored.
 
 ## Reporting
 

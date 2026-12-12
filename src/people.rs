@@ -680,9 +680,12 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     // Newest first, so a read that stops part-way has the posts people are on now.
     wanted.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     let (mut read, mut in_a_row) = (0, 0);
+    let mut account = profile::Watch::new(cli);
     for p in &wanted {
-        let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside, None));
+        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
+            account.check(data)?;
+            fetch(cli, data, &platform, &p.id, Unusable::SetAside, None)
+        });
         match got {
             Ok((_, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -714,8 +717,10 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     }
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
-        let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| follow_once(cli, data, &platform, which));
+        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
+            profile::check(cli, data)?;
+            follow_once(cli, data, &platform, which)
+        });
         match got {
             Ok((n, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);

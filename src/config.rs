@@ -210,11 +210,18 @@ impl Config {
     }
 
     pub fn platforms(&self) -> Vec<PlatformCfg> {
+        let mut on = self.listed();
+        on.retain(|p| !p.disabled);
+        on
+    }
+
+    /// Every platform in the list, the disabled ones too, each with the
+    /// profile it is given.
+    pub fn listed(&self) -> Vec<PlatformCfg> {
         self.platforms
             .clone()
             .unwrap_or_else(Self::default_platforms)
             .into_iter()
-            .filter(|p| !p.disabled)
             .map(|p| PlatformCfg {
                 profile: self.profiles.get(&p.name).cloned().or(p.profile),
                 ..p

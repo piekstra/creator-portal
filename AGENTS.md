@@ -52,7 +52,9 @@ why it is built this way; read it first.
 - **One account per platform.** Before something read with a profile is
   stored or kept, or a reply is sent, `profile::same_account` (a snapshot)
   or `profile::check` (any other call, under the platform's lock) says it is
-  the account stored.
+  the account stored. It asks the tool each time: a name can be signed in to
+  another account, so never keep the answer. A run of many calls checks
+  again every minute (`profile::Watch`).
 - **Unreported is not zero.** A count a platform does not report is null in
   the store, in every document and in the page. Never default it to 0.
 - **History is never invented.** A view shows the age of each number and
@@ -61,10 +63,11 @@ why it is built this way; read it first.
 - **Unattended runs raise no dialog.** A scheduled run calls a platform
   tool's binary that has not run at the screen (with the profile it is
   given now) only as `auth key --no-dialog --json`, which cannot raise a
-  dialog. It accepts
-  the build when that build read its key with grant `always`, and
-  otherwise holds the platform, as it holds one whose call timed out
-  (`snapshot.rs`). The alert tool and the followers card's command have no
+  dialog. It accepts the build when that build read its key with grant
+  `always`, and otherwise holds the platform, as it holds one whose call
+  timed out (`snapshot.rs`). A tool that refuses the profile there has read
+  no key, so it is not held: the state is `profile`, and the next run that
+  is due asks again. The alert tool and the followers card's command have no
   such check: a scheduled run calls only the command that has run at the
   screen, through `alert::allowed`, `alert::send_and_allow` and
   `alert::call` (`alert.rs`, `followers.rs`). Keep it that way. Do not add

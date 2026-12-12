@@ -759,7 +759,25 @@ esac"#,
             "comments reply --json --profile work --force -- dummyVid001 UgzDummyComment01 Thank you!"
         ));
         let asked = calls.matches("accounts list --json --profile work").count();
-        assert_eq!(asked, 1, "compared once, then remembered");
+        assert_eq!(asked, 2, "for the preview, and again for the send");
+
+        // `work` is signed in to the other account after that: the name is
+        // the same, and nothing goes out as it.
+        std::fs::copy(dir.join("tool-home"), dir.join("tool-work")).unwrap();
+        assert_eq!(
+            preview(&cfg, &store, &action()).unwrap_err().state,
+            "account"
+        );
+        assert_eq!(send(&cfg, &store, &action()).unwrap_err().state, "account");
+        assert_eq!(sends(&cli), 1);
+        assert_eq!(store.reply_log(10).unwrap().len(), 1);
+
+        // Nothing stored to compare with: not taken on trust.
+        let empty = Store::open(&d.path().join("empty")).unwrap();
+        let p = send(&cfg, &empty, &action()).unwrap_err();
+        assert_eq!(p.state, "unavailable");
+        assert!(p.detail.contains("snapshot --platform youtube --again"));
+        assert_eq!(sends(&cli), 1);
     }
 
     #[test]

@@ -9,23 +9,22 @@
 //! is stored, kept or sent until that profile is known to be the account
 //! already stored: otherwise one account's numbers would follow another's,
 //! and an empty one would read as everything gone. That is the state
-//! `account`.
+//! `account`. Which account a name signs in to is the tool's to say, and it
+//! can change under the same name, so the tool is asked each time and no
+//! answer is kept.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use pk_cli_config::profile::ProfileName;
 use pk_cli_core::CliError;
 use pk_cli_social::{Account, Post};
-use serde_json::json;
 
 use crate::config::PlatformCfg;
-use crate::kept;
 use crate::platforms::{Cli, Problem};
-use crate::runner::{self, Outcome};
-use crate::store::{now, Store};
-
-const SCHEMA: &str = "creator-portal-profile/v1";
+use crate::runner::Outcome;
+use crate::store::Store;
 
 /// A tool's refusal of the profile it was given, or not given: what to run,
 /// then what it said (an alert cuts the end off a long message).
@@ -53,33 +52,6 @@ pub fn refused(
     Problem::new("profile", format!("{fix}. {what}: {}", o.describe()))
 }
 
-fn file(data: &Path, platform: &str) -> PathBuf {
-    data.join("profiles")
-        .join(format!("{}.json", runner::safe_name(platform)))
-}
-
-/// Whether `profile` was last found to be the account stored for `platform`.
-fn checked(data: &Path, platform: &str, profile: &ProfileName) -> bool {
-    matches!(
-        kept::read(&file(data, platform), "/schema", SCHEMA, "the next snapshot checks again"),
-        Ok(Some(v)) if v["profile"] == profile.as_str()
-    )
-}
-
-/// Best effort: what cannot be kept is checked again by the next call.
-fn remember(data: &Path, platform: &str, profile: &ProfileName) {
-    let file = file(data, platform);
-    let _ = file
-        .parent()
-        .map_or(Ok(()), crate::paths::ensure_private_dir)
-        .and_then(|()| {
-            kept::write(
-                &file,
-                &json!({"schema": SCHEMA, "profile": profile, "checked_at": now()}),
-            )
-        });
-}
-
 fn local(e: CliError) -> Problem {
     Problem::new("failed", e.to_string())
 }
@@ -101,15 +73,13 @@ pub fn same_account(
     let nothing_stored = known.is_empty() && stored.is_empty();
     if nothing_stored || names_one(accounts, &known) || posts.iter().any(|p| stored.contains(&p.id))
     {
-        remember(&store.dir, &cfg.name, profile);
         return Ok(());
     }
-    let _ = std::fs::remove_file(file(&store.dir, &cfg.name));
     let platform = &cfg.name;
     Err(Problem::new(
         "account",
         format!(
-            "the profile `{profile}` gave neither the account nor any post stored for {platform}, so nothing was stored. \
+            "the profile `{profile}` gave neither the account nor any post stored for {platform}, so nothing was stored or sent. \
              Name the stored account's with `creator-portal config set profile.{platform} <NAME>`; \
              another account needs a portal of its own (README, \"Profiles\")"
         ),
@@ -120,22 +90,27 @@ pub fn same_account(
 /// not settle it: one list, for every tool.
 const POSTS: u32 = 100;
 
-/// Before any other signed-in call that is kept or sent, with the
-/// platform's lock held: whether the profile is the account stored. One the
-/// last snapshot (or check) did not see is asked for its accounts and, when
-/// they name none stored, its posts.
+/// Before any other signed-in call that is kept, shown or sent, with the
+/// platform's lock held: whether the profile is the account stored, asked of
+/// the tool now: its accounts and, when they name none stored, its posts.
+/// With no account or post stored there is nothing to compare with, so the
+/// answer is no until a snapshot has stored some.
 pub fn check(cli: &Cli, data: &Path) -> Result<(), Problem> {
     let cfg = &cli.cfg;
     let Some(profile) = &cfg.profile else {
         return Ok(());
     };
-    if checked(data, &cfg.name, profile) {
-        return Ok(());
-    }
     let store = Store::open(data).map_err(local)?;
     let known = store.account_ids(&cfg.name).map_err(local)?;
     if known.is_empty() && store.post_ids(&cfg.name).map_err(local)?.is_empty() {
-        return Ok(());
+        let platform = &cfg.name;
+        return Err(Problem::new(
+            "unavailable",
+            format!(
+                "nothing is stored for {platform} yet to tell whose account the profile `{profile}` is: \
+                 run `creator-portal snapshot --platform {platform} --again` first"
+            ),
+        ));
     }
     let accounts = cli.accounts()?;
     let posts = match names_one(&accounts, &known) {
@@ -143,6 +118,46 @@ pub fn check(cli: &Cli, data: &Path) -> Result<(), Problem> {
         false => cli.posts(POSTS)?.0,
     };
     same_account(cfg, &store, &accounts, &posts)
+}
+
+/// How long one check stands within a single run of many calls.
+const STANDS: Duration = Duration::from_secs(60);
+
+/// A run of many calls whose account was checked as it began: it is checked
+/// again before a call made a minute or more after the last check.
+pub struct Watch {
+    cli: Cli,
+    at: Instant,
+    stands: Duration,
+}
+
+impl Watch {
+    /// The caller has just checked `cli`'s account.
+    pub fn new(cli: &Cli) -> Watch {
+        Watch {
+            cli: cli.clone(),
+            at: Instant::now(),
+            stands: STANDS,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn every_call(cli: &Cli) -> Watch {
+        Watch {
+            stands: Duration::ZERO,
+            ..Watch::new(cli)
+        }
+    }
+
+    /// With the platform's lock held. Answers whether the tool was asked.
+    pub fn check(&mut self, data: &Path) -> Result<bool, Problem> {
+        if self.cli.cfg.profile.is_none() || self.at.elapsed() < self.stands {
+            return Ok(false);
+        }
+        check(&self.cli, data)?;
+        self.at = Instant::now();
+        Ok(true)
+    }
 }
 
 fn names_one(accounts: &[Account], known: &HashSet<String>) -> bool {
@@ -173,7 +188,6 @@ mod tests {
     fn a_profile_is_taken_only_for_the_account_or_posts_stored() {
         let d = tempfile::tempdir().unwrap();
         let mut store = Store::open(d.path()).unwrap();
-        let work = ProfileName::parse("work").unwrap();
         let on = cfg(Some("work"));
 
         // Nothing stored: any account starts the history, even an empty one.
@@ -185,7 +199,6 @@ mod tests {
         store.store_posts(&[post("dummy1")], hour, hour).unwrap();
 
         assert_eq!(same_account(&on, &store, &[account("dummyA")], &[]), Ok(()));
-        assert!(checked(d.path(), "youtube", &work));
         // The id is another, its post is ours: the same account, renamed.
         let renamed = same_account(&on, &store, &[account("dummyB")], &[post("dummy1")]);
         assert_eq!(renamed, Ok(()));
@@ -205,7 +218,6 @@ mod tests {
                 p.detail
             );
         }
-        assert!(!checked(d.path(), "youtube", &work), "no longer known");
 
         // With no profile set nothing is compared, as before profiles.
         assert_eq!(

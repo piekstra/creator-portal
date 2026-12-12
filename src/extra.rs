@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::Problem;
+use crate::profile;
 use crate::runner::{self, FileLock, PlatformLock};
 use crate::snapshot::{later, PlatformResult};
 use crate::store::now;
@@ -108,6 +109,8 @@ pub struct Pace {
     refused: Option<String>,
     stopped: bool,
     pub warnings: Vec<String>,
+    /// The account these reads are of, when a profile says which.
+    account: Option<Box<profile::Watch>>,
     /// Held to the end, so no run beside this one loses its refusal.
     _turn: FileLock,
 }
@@ -167,8 +170,15 @@ impl Pace {
             refused: None,
             stopped: false,
             warnings,
+            account: None,
             _turn: turn,
         })
+    }
+
+    /// The account the run has just checked: checked again when the reads go
+    /// on for a minute, before what they keep replaces the last copy.
+    pub fn watch(&mut self, account: profile::Watch) {
+        self.account = Some(Box::new(account));
     }
 
     /// Run one call that makes `requests` requests, after the gap and under
@@ -197,9 +207,21 @@ impl Pace {
                 return None;
             }
         };
-        self.calls += 1;
-        self.requests += requests;
-        match call() {
+        let account = match &mut self.account {
+            Some(a) => a.check(&self.data),
+            None => Ok(false),
+        };
+        // The check itself is a call too, made or refused.
+        if !matches!(account, Ok(false)) {
+            self.calls += 1;
+            self.requests += 1;
+        }
+        let answer = account.and_then(|_| {
+            self.calls += 1;
+            self.requests += requests;
+            call()
+        });
+        match answer {
             Ok(v) => {
                 self.answered = true;
                 Some(v)
@@ -216,7 +238,7 @@ impl Pace {
                 // The next call would meet the same.
                 self.stopped = matches!(
                     p.state,
-                    "signin" | "blocked" | "missing" | "timeout" | "profile"
+                    "signin" | "blocked" | "missing" | "timeout" | "profile" | "account"
                 );
                 self.warnings.push(why);
                 None

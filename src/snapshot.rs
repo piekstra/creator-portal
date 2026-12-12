@@ -523,6 +523,7 @@ fn one(
         match Pace::begin(&data, &p.name, hour, opts.again) {
             Turn::Later(why) => r.warnings.extend(why),
             Turn::Now(mut pace) => {
+                pace.watch(profile::Watch::new(&cli));
                 crate::account::read(&cli, &data, &mut pace);
                 if cfg.phone_people {
                     crate::people::snapshot_read(&cli, &posts, &data, &mut pace);
@@ -1909,6 +1910,47 @@ printf '%s\n=====\n' "$last" >> "$0.sent""#,
         let inbox = crate::inbox::read(&cfg, &data, &[]);
         assert_eq!(inbox.platforms[0].state, "account");
         assert_eq!(held(&store), before);
+
+        // The same name, signed in to the other account since it was last
+        // found right: the name alone is not trusted.
+        cfg.set("profile.divoom", "work").unwrap();
+        let tool_of = |name: &str| d.path().join(format!("tool-{name}"));
+        let right = std::fs::read(tool_of("work")).unwrap();
+        std::fs::copy(tool_of("home"), tool_of("work")).unwrap();
+        for what in [
+            crate::people::What::Followers,
+            crate::people::What::Comments,
+        ] {
+            let r = crate::people::refresh(&cfg, &[], &data, "divoom", what);
+            assert!(
+                r.problems[0].contains("neither the account nor any post"),
+                "{:?}",
+                r.problems
+            );
+        }
+        let one = crate::people::read_thread(&cfg, &data, "divoom", "900001");
+        assert_eq!(one.unwrap_err().state, "account");
+        let inbox = crate::inbox::read(&cfg, &data, &[]);
+        assert_eq!(inbox.platforms[0].state, "account");
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "account");
+        // Signed in to it while the snapshot's later reads were going on.
+        let cli = Cli::probe(&cfg.platform("divoom").unwrap()).unwrap();
+        let Turn::Now(mut pace) = Pace::begin(&data, "divoom", "2099-01-01T00:00:00Z", true) else {
+            panic!("its turn");
+        };
+        pace.watch(profile::Watch::every_call(&cli));
+        crate::people::snapshot_read(&cli, &[], &data, &mut pace);
+        crate::account::read(&cli, &data, &mut pace);
+        let (warnings, told) = pace.finish();
+        assert!(warnings[0].contains("neither the account"), "{warnings:?}");
+        assert!(told.is_none(), "no refusal by Divoom, so no longer wait");
+        assert!(calls(d.path())
+            .iter()
+            .all(|c| !c.contains("follow") && !c.contains("rewards") && !c.contains("comments")));
+        let now = held(&store);
+        assert_eq!((&now.0, &now.1[..2]), (&before.0, &before.1[..2]));
+        std::fs::write(tool_of("work"), right).unwrap();
 
         // The right one again: the history goes on.
         cfg.set("profile.divoom", "work").unwrap();

@@ -109,10 +109,14 @@ working. `creator-portal status` shows each platform's profile.
   setting.
 - **The store keeps one account per platform.** With a profile set, the
   portal compares the account's id, or else its posts, with what is stored.
+  It asks the tool each time, before it keeps anything read and before every
+  reply, since a name can be signed in to another account later. A run of
+  many calls asks again every minute.
   When neither is there it shows "Profile is another account", and keeps and
   sends nothing: no count, follower list or comment of one account is taken for
-  the other's, and no reply goes out as it. A platform with nothing stored
-  takes any account. Setting a profile for the account read until now
+  the other's, and no reply goes out as it. The first snapshot of a
+  platform with nothing stored takes any account; until then its inbox,
+  people, playlists and replies wait for it. Setting a profile for the account read until now
   changes nothing that is stored. Clearing the setting also ends the
   comparison.
 - **Another account** needs a portal of its own: a data directory and a
@@ -196,7 +200,8 @@ pace is plenty for counts.
 Instagram, Facebook and Threads are read every 6 hours. One Meta app reads
 all three, and Meta blocked it after a day of hourly reads. A scheduled run
 skips a platform until its pace has passed since the last run that called
-its tool, and says when it is next. A run at the screen reads it whenever
+its tool, and says when it is next. A run whose tool refused its profile
+does not count. A run at the screen reads it whenever
 asked. `read_every` sets any platform's pace. Its numbers count as stale
 two hours past its pace, and its chart joins one reading to the next. An
 hour between them has no value of its own, and a longer wait is a gap.
@@ -213,6 +218,9 @@ tool in a way that could put up a dialog:
   that would need a dialog, a tool without that command, or no answer in
   30 seconds) the portal holds that platform ("held for you") until a run
   at the screen: `creator-portal snapshot`, or Refresh in the portal. A
+  tool that refuses the profile (missing, unknown, or too old for
+  `--profile`) is not held: the platform shows as "Profile to set", and the
+  next run that is due asks again. A
   build is asked once per run and profile, however many platforms it
   reads. A changed profile counts as a new build, since it may read another
   keychain item.
@@ -538,7 +546,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
 | `read_every` | Hours between a platform's scheduled reads, 1 to 24, as `platform=hours` separated by commas (default 6 for the platforms whose program is named `meta`, 1 for the rest; a wrapper under another name needs it set) |
-| `profile.<platform>` | The account's profile in that platform's tool, given to it as `--profile` (see [Profiles](#profiles)). Kept under `profiles` in the file, so the built-in platform list stays as it is. Default none |
+| `profile.<platform>` | The account's profile in that platform's tool, given to it as `--profile` (see [Profiles](#profiles)). Kept under `profiles` in the file, so the built-in platform list stays as it is, and it outranks a `profile` in that platform's `platforms` entry. `""` clears both. Default none |
 | `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled, profile}` |
 | `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
@@ -610,7 +618,7 @@ Every command takes `--json` and prints one document tagged
 | Code | Meaning |
 |---|---|
 | 0 | ok |
-| 2 | usage, or a platform's profile to set |
+| 2 | usage, or a platform's profile that is to be set or is another account's |
 | 3 | sign-in to renew |
 | 4 | not found |
 | 5 | upstream (a platform that has blocked the app among them), or a reply whose fate is unknown |
