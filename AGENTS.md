@@ -29,7 +29,7 @@ why it is built this way; read it first.
 | `src/publish.rs` | Uploading that copy to the owner's Drive (pk-cli-drive) |
 | `src/schedule.rs` | The launchd jobs |
 | `web/` | The page, embedded at build time: `index.html`, `app.js` (reads the documents and mounts a skin), `core/` (what every skin shares, the Playlists and People views, the comment thread and the player included), `skins/<id>/` (each look's `skin.js` and `skin.css`). `ASSETS` in `server.rs` lists every file; a test keeps it in step with the folder |
-| `site/` | The phone page, published to GitHub Pages: what `site/build.mjs` (`make site`) lays over `web/`. `core/api.js` stands in for `web/core/api.js` and exports every name it does |
+| `site/` | The phone page, published to GitHub Pages: what `site/build.mjs` (`make site`) lays over `web/`, with the home-screen icons `site/icons.mjs` draws from `icon.svg` and the file list `sw.js` keeps. `core/api.js` stands in for `web/core/api.js` and exports every name it does |
 
 ## Rules that hold everywhere
 

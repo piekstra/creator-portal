@@ -78,8 +78,13 @@ Nothing is uploaded unless you set it up (README, "On your phone").
   another.
 - **On the phone**, the sign-in lasts an hour and is kept in the tab's
   session storage; the account's address is kept so that Google need not
-  ask for it. The copy is not stored. Other pages at `piekstra.github.io`
-  share that storage, so publish nothing there that you do not trust.
+  ask for it. The copy is not stored.
+- **The kept files.** A service worker (`site/sw.js`) keeps the page's own
+  files, so that it opens with no connection. It answers only for those
+  addresses, from the network first. Google's sign-in, the Drive copy and
+  every other address pass it by, and nothing they send is stored.
+- Other pages at `piekstra.github.io` share the page's storage and its kept
+  files, so publish nothing there that you do not trust.
 - **The hourly upload** raises no Keychain dialog: where it would need one,
   it stops.
 

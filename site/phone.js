@@ -36,6 +36,12 @@ const keep = (store, k, v) => {
 };
 
 function goSignIn({ quiet = false, hint = read(localStorage, HINT) } = {}) {
+  // Leaving for Google with no connection ends on the browser's error page,
+  // and an app on the home screen has no way back from it.
+  if (navigator.onLine === false) {
+    ask("There is no connection. The copy is in your Google Drive, so this page needs one.", "Try again", () => location.reload());
+    return;
+  }
   const state = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   keep(sessionStorage, ASKED, { state, hash: location.hash, quiet });
   if (quiet) keep(sessionStorage, QUIET, Date.now());
@@ -96,11 +102,27 @@ function bar(doc) {
   document.body.prepend(h("div", { id: "phone-bar" }, told, again, out));
 }
 
+/** Keep the page's own files for when there is no connection (sw.js). */
+function keepFiles() {
+  navigator.serviceWorker?.register("sw.js").catch(() => {
+    /* not kept: the page still opens with a connection */
+  });
+}
+
+/** The phone's status bar takes the colour of the line at the top, in each look. */
+function tint() {
+  const bar = document.getElementById("phone-bar");
+  if (!bar) return;
+  const colour = getComputedStyle(bar).backgroundColor;
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = colour;
+}
+
 async function start() {
   if (window.top !== window.self) {
     said.textContent = "Open this page on its own, not inside another.";
     return;
   }
+  keepFiles();
   applyTheme();
   const back = takeAnswer();
   const kept = read(sessionStorage, TOKEN);
@@ -127,6 +149,8 @@ async function start() {
   use(copy.doc);
   gate.remove();
   bar(copy.doc);
+  tint();
+  new MutationObserver(tint).observe(document.documentElement, { attributes: true, attributeFilter: ["data-skin", "data-theme"] });
   await import("./app.js");
 }
 

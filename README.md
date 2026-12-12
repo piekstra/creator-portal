@@ -312,6 +312,20 @@ the store and files on your computer. The hourly run raises no Keychain
 dialog; when it would need one it stops, and `creator-portal publish
 status` says so.
 
+### On the home screen
+
+The page installs as an app: in Safari on an iPhone, Share and then Add to
+Home Screen; in Chrome on Android, Install app. It opens on its own, without
+the browser's bars. On an iPhone the app keeps its own sign-in, apart from
+Safari's, so it asks for the Google account once more the first time.
+
+It keeps the page's own files, never the copy or anything Google sends, so
+that it opens quickly, and opens from them when the network has not answered
+within four seconds. With the phone offline, Sign in says there is no
+connection, since the copy is in your Drive. On a connection that is up but
+reaches nothing, such as public Wi-Fi before its own sign-in page, Sign in
+still leaves for Google and ends on the browser's error page.
+
 ### Setting it up
 
 Once, at the screen, signed in to the Google account whose Drive is to
