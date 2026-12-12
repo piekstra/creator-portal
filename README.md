@@ -21,7 +21,7 @@ Google.
 | Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion; and each post nothing planned, on the day it went out | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
-| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards` and `contest` |
+| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards`, `contest` and, with `phone_messages`, `messages` |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
 | People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
@@ -120,7 +120,13 @@ SQLite database it fills once an hour, and nothing else:
 - With `phone_people` on, the same snapshot also reads Divoom's two follow
   lists and the threads of the posts whose count of comments changed since
   their thread was read, newest first, at most 10 a run. With
-  `phone_messages` on, it reads the message threads. Off, it reads neither.
+  `phone_messages` on, it reads the message threads. Off, it reads neither,
+  and with `phone_messages` off it deletes `messages/divoom.json`. Each of
+  those calls takes the platform's lock for itself, after the posts are
+  stored. A failed read is a warning. A sign-in problem, a timeout or three
+  failures in a row end the people reads for that run, and after a sign-in
+  problem or a timeout the messages wait for the next run. A people copy
+  this build cannot use is set aside with a warning.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:

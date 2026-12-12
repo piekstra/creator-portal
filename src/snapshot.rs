@@ -424,7 +424,7 @@ fn one(
                     later = Some((cli.clone(), posts.clone()));
                 }
                 if !cfg.phone_messages {
-                    crate::messages::forget(&data, &p.name);
+                    warnings.extend(crate::messages::forget(&data, &p.name));
                 }
             }
             if !opts.scheduled {
@@ -455,11 +455,17 @@ fn one(
     // call, so a reply or a refresh waits for one call at most.
     drop(_lock);
     if let Some((cli, posts)) = later {
+        let mut stopped = false;
         if cfg.phone_people {
-            r.warnings
-                .extend(crate::people::snapshot_read(&cli, &posts, &data));
+            let (w, s) = crate::people::snapshot_read(&cli, &posts, &data);
+            r.warnings.extend(w);
+            stopped = s;
         }
-        if cfg.phone_messages {
+        // After a sign-in or a timeout another call would only wait again.
+        if cfg.phone_messages && stopped {
+            r.warnings
+                .push("messages: not read, since the tool stopped answering; the next snapshot reads them".into());
+        } else if cfg.phone_messages {
             r.warnings.extend(crate::messages::read(&cli, &data));
         }
     }

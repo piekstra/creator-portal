@@ -58,9 +58,18 @@ pub fn kept_file(data: &Path, platform: &str) -> Option<PathBuf> {
 }
 
 /// Delete what is kept: run by each snapshot while `phone_messages` is off,
-/// so the threads do not outlive the switch.
-pub fn forget(data: &Path, platform: &str) {
-    let _ = std::fs::remove_file(path(data, platform));
+/// so the threads do not outlive the switch. A delete that fails is a
+/// warning, so the owner is not told they are gone when they are not.
+pub fn forget(data: &Path, platform: &str) -> Option<String> {
+    let file = path(data, platform);
+    match std::fs::remove_file(&file) {
+        Ok(()) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!(
+            "messages: the kept threads could not be deleted ({}: {e})",
+            file.display()
+        )),
+    }
 }
 
 /// Read the threads with the platform's tool, under its lock, and keep
@@ -93,6 +102,20 @@ pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delete_that_fails_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            forget(d.path(), "divoom"),
+            None,
+            "nothing kept is nothing to say"
+        );
+        std::fs::create_dir_all(path(d.path(), "divoom").join("inside")).unwrap();
+        assert!(forget(d.path(), "divoom")
+            .unwrap()
+            .contains("could not be deleted"));
+    }
 
     #[test]
     fn a_thread_keeps_its_name_time_and_last_message_and_no_id() {

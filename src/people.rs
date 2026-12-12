@@ -750,9 +750,11 @@ const THREADS_PER_SNAPSHOT: usize = 10;
 /// kept is not read; one whose count is not reported always is. Each call
 /// takes the platform's lock, so a reply waits for one call at most.
 /// Returns one warning per read that failed, and one naming a copy that
-/// could not be used and was set aside. A problem the next call would meet
-/// too (a sign-in, a timeout) ends it, and so do three failures in a row.
-pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> Vec<String> {
+/// could not be used and was set aside, and whether it stopped on a problem
+/// the next call to the tool would meet too (a sign-in, a timeout), so the
+/// caller asks the tool nothing more this run. Three failures in a row end
+/// it too.
+pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> (Vec<String>, bool) {
     let platform = cli.cfg.name.clone();
     let mut warnings = Vec::new();
     let aside = |warnings: &mut Vec<String>, at: Option<String>| {
@@ -774,7 +776,7 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> V
                 Err(p) => {
                     warnings.push(format!("people {what}: {}", p.detail));
                     if stops(&p) {
-                        return warnings;
+                        return (warnings, true);
                     }
                 }
             }
@@ -784,10 +786,10 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> V
         Ok(k) => k,
         Err(e) => {
             warnings.push(format!("people: {e}"));
-            return warnings;
+            return (warnings, false);
         }
     };
-    let mut in_a_row = 0;
+    let (mut in_a_row, mut stopped) = (0, false);
     for p in due_threads(&kept, posts, &platform) {
         let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
             fetch(
@@ -807,7 +809,8 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> V
             Err(problem) => {
                 in_a_row += 1;
                 warnings.push(format!("people comments on {}: {}", p.id, problem.detail));
-                if stops(&problem) || in_a_row == FAILURES_IN_A_ROW {
+                stopped = stops(&problem);
+                if stopped || in_a_row == FAILURES_IN_A_ROW {
                     warnings
                         .push("people: stopped there; the rest keep what was read before".into());
                     break;
@@ -815,7 +818,7 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> V
             }
         }
     }
-    warnings
+    (warnings, stopped)
 }
 
 /// The posts whose thread the snapshot reads now, newest first.
@@ -1039,7 +1042,8 @@ mod tests {
         std::fs::create_dir_all(d.path().join("people")).unwrap();
         std::fs::write(d.path().join("people/divoom.json"), "not json").unwrap();
         let posts = [post("900001", Some(1), 1), post("900002", Some(1), 2)];
-        let w = snapshot_read(&cli, &posts, d.path());
+        let (w, stopped) = snapshot_read(&cli, &posts, d.path());
+        assert!(stopped, "a sign-in stops the tool for the run");
         assert!(w.iter().any(|w| w.contains("set aside")), "{w:?}");
         assert!(
             w.iter().any(|w| w.starts_with("people comments on 900002")),
