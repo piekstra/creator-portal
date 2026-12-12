@@ -18,6 +18,7 @@ use pk_cli_social::{mark_answered, Comment};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::extra::Pace;
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
@@ -113,7 +114,7 @@ fn begin(data: &Path, platform: &str, unusable: Unusable) -> Result<Draft, Probl
     let (kept, replaces) = match load(data, platform) {
         Ok(k) => (k, false),
         Err(Fault::Unusable(_)) if unusable == Unusable::SetAside => (Kept::default(), true),
-        Err(e) => return Err(Problem::new("failed", e.to_string())),
+        Err(e) => return Err(Problem::new("local", e.to_string())),
     };
     Ok(Draft { kept, replaces })
 }
@@ -142,7 +143,7 @@ fn save(data: &Path, platform: &str, draft: Draft) -> Result<Option<String>, Pro
         })?;
         Ok(Some(aside.display().to_string()))
     };
-    write().map_err(|e| Problem::new("failed", e.to_string()))
+    write().map_err(|e| Problem::new("local", e.to_string()))
 }
 
 /// Drop what is kept of posts the store no longer has.
@@ -600,7 +601,7 @@ pub struct Refreshed {
 /// the Keychain ends as `timeout` or `signin`: another would only raise
 /// another dialog, so nothing more is asked.
 fn stops(p: &Problem) -> bool {
-    !matches!(p.state, "failed" | "unavailable")
+    !matches!(p.state, "failed" | "unavailable" | "local")
 }
 
 /// Read a platform's comments or followers again, because a person asked.
@@ -747,78 +748,44 @@ const THREADS_PER_SNAPSHOT: usize = 10;
 /// stored: both follow lists, and each post's thread whose count of
 /// comments is not the one it was read at, newest first, at most
 /// `THREADS_PER_SNAPSHOT`. A post whose count is 0 and that has no thread
-/// kept is not read; one whose count is not reported always is. Each call
-/// takes the platform's lock, so a reply waits for one call at most.
-/// Returns one warning per read that failed, and one naming a copy that
-/// could not be used and was set aside, and whether it stopped on a problem
-/// the next call to the tool would meet too (a sign-in, a timeout), so the
-/// caller asks the tool nothing more this run. Three failures in a row end
-/// it too.
-pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> (Vec<String>, bool) {
+/// kept is not read; one whose count is not reported always is. `pace`
+/// spaces the calls, ends them at the first refusal and keeps a warning for
+/// each that fails.
+pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path, pace: &mut Pace) {
     let platform = cli.cfg.name.clone();
-    let mut warnings = Vec::new();
-    let aside = |warnings: &mut Vec<String>, at: Option<String>| {
+    let aside = |pace: &mut Pace, at: Option<String>| {
         if let Some(at) = at {
-            warnings.push(format!(
+            pace.warnings.push(format!(
                 "people: a copy this version could not use was set aside as {at}"
             ));
         }
     };
     if Cli::lists_follows(&cli.cfg) {
-        for (which, what) in [
-            (Follow::Followers, "followers"),
-            (Follow::Following, "following"),
+        // `following` reads the followers too, to say who follows back.
+        for (which, what, requests) in [
+            (Follow::Followers, "people followers", 1),
+            (Follow::Following, "people following", 2),
         ] {
-            let got = lock(data, &platform, LOCK_WAIT)
-                .and_then(|_lock| follow_once(cli, data, &platform, which));
-            match got {
-                Ok((_, at)) => aside(&mut warnings, at),
-                Err(p) => {
-                    warnings.push(format!("people {what}: {}", p.detail));
-                    if stops(&p) {
-                        return (warnings, true);
-                    }
-                }
+            let got = pace.ask(what, requests, || follow_once(cli, data, &platform, which));
+            if let Some((_, at)) = got {
+                aside(pace, at);
             }
         }
     }
     let kept = match load(data, &platform) {
         Ok(k) => k,
-        Err(e) => {
-            warnings.push(format!("people: {e}"));
-            return (warnings, false);
-        }
+        Err(e) => return pace.warnings.push(format!("people: {e}")),
     };
-    let (mut in_a_row, mut stopped) = (0, false);
     for p in due_threads(&kept, posts, &platform) {
-        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
-            fetch(
-                cli,
-                data,
-                &platform,
-                &p.id,
-                Unusable::SetAside,
-                p.counts.comments,
-            )
+        let what = format!("people comments on {}", p.id);
+        let count = p.counts.comments;
+        let got = pace.ask(&what, 1, || {
+            fetch(cli, data, &platform, &p.id, Unusable::SetAside, count)
         });
-        match got {
-            Ok((_, at)) => {
-                in_a_row = 0;
-                aside(&mut warnings, at);
-            }
-            Err(problem) => {
-                in_a_row += 1;
-                warnings.push(format!("people comments on {}: {}", p.id, problem.detail));
-                stopped = stops(&problem);
-                if stopped || in_a_row == FAILURES_IN_A_ROW {
-                    warnings
-                        .push("people: stopped there; the rest keep what was read before".into());
-                    break;
-                }
-            }
+        if let Some((_, at)) = got {
+            aside(pace, at);
         }
     }
-    (warnings, stopped)
 }
 
 /// The posts whose thread the snapshot reads now, newest first.
@@ -1042,14 +1009,18 @@ mod tests {
         std::fs::create_dir_all(d.path().join("people")).unwrap();
         std::fs::write(d.path().join("people/divoom.json"), "not json").unwrap();
         let posts = [post("900001", Some(1), 1), post("900002", Some(1), 2)];
-        let (w, stopped) = snapshot_read(&cli, &posts, d.path());
-        assert!(stopped, "a sign-in stops the tool for the run");
+        let crate::extra::Turn::Now(mut pace) =
+            Pace::begin(d.path(), "divoom", "2026-12-12T00:00:00Z", false)
+        else {
+            panic!("the first run's turn");
+        };
+        snapshot_read(&cli, &posts, d.path(), &mut pace);
+        let w = pace.finish().0;
         assert!(w.iter().any(|w| w.contains("set aside")), "{w:?}");
         assert!(
             w.iter().any(|w| w.starts_with("people comments on 900002")),
             "{w:?}"
         );
-        assert!(w.iter().any(|w| w.contains("stopped there")), "{w:?}");
         let calls = std::fs::read_to_string(d.path().join("calls")).unwrap();
         assert_eq!(
             calls.matches("comments list").count(),
@@ -1072,15 +1043,27 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let ok = fake(
             d.path(),
-            "  \"community messages --json\") echo '{\"schema\":\"pixoo-community-messages/v1\",\"total\":1,\"threads\":[{\"user_id\":900071,\"name\":\"Commenter A\",\"date\":null,\"last_message\":\"Hi\"}]}' ;;",
+            "  \"community messages --json --limit 10\") echo '{\"schema\":\"pixoo-community-messages/v1\",\"total\":1,\"threads\":[{\"user_id\":900071,\"name\":\"Commenter A\",\"date\":null,\"last_message\":\"Hi\"}]}' ;;",
         );
-        assert!(crate::messages::read(&ok, d.path()).is_empty());
-        for body in [
-            "  \"community messages --json\") echo '{\"schema\":\"pixoo-community-messages/v1\"}' ;;",
-            "  \"community messages --json\") echo '{\"error\":{\"code\":\"upstream\",\"message\":\"no answer\"}}'; exit 5 ;;",
-        ] {
+        let read = |cli: &Cli, hour: &str| {
+            let crate::extra::Turn::Now(mut pace) = Pace::begin(d.path(), "divoom", hour, false)
+            else {
+                panic!("{hour} has its turn");
+            };
+            crate::messages::read(cli, d.path(), &mut pace);
+            pace.finish().0
+        };
+        assert!(read(&ok, "2026-12-12T00:00:00Z").is_empty());
+        for (n, body) in [
+            "  \"community messages --json --limit 10\") echo '{\"schema\":\"pixoo-community-messages/v1\"}' ;;",
+            "  \"community messages --json --limit 10\") echo '{\"error\":{\"code\":\"upstream\",\"message\":\"no answer\"}}'; exit 5 ;;",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let bad = fake(d.path(), body);
-            assert_eq!(crate::messages::read(&bad, d.path()).len(), 1);
+            let hour = format!("2026-12-12T0{}:00:00Z", n + 1);
+            assert_eq!(read(&bad, &hour).len(), 1);
             let kept = crate::messages::kept(d.path(), "divoom").unwrap().unwrap();
             assert_eq!(kept["threads"][0]["last_message"], "Hi", "the last copy stays");
         }

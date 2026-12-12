@@ -76,7 +76,8 @@ Divoom history can start before it is updated.
 The portal calls `accounts list`, `posts list --limit N`,
 `comments unanswered`, `comments list <post>` and
 `comments reply <post> <comment> <text>`. For Divoom, each snapshot also
-calls `pixoo community rewards` and `contest` (below). `meta` lists at most 100 posts at
+calls `pixoo community rewards` and `contest`, and more with the phone
+switches on (below). `meta` lists at most 100 posts at
 a time, so the portal asks it again, with `--until <day>`, for older ones;
 it cannot read past a day of more than 100. Each tool keeps its own sign-in
 and renews it under its own lock. The portal's lock covers only the
@@ -109,24 +110,35 @@ SQLite database it fills once an hour, and nothing else:
   stopped. A log line never replaces a reading the portal took in the same
   hour.
 - Divoom's snapshot also reads `pixoo community rewards` and `contest`,
-  under the same lock, and keeps the account's level, points, experience,
-  today's missions and the running contest in `account/divoom.json`, named
-  fields only. A part that cannot be read is a warning on the run and keeps
-  its last copy and reading time. A document missing the fields read, and a
-  copy that cannot be written, are warnings too. A copy this build cannot
-  use, such as a newer portal's, is set aside as
-  `account/divoom.set-aside-<time>.json` and not written over. It is read only when the portal reads
-  Divoom itself, not in an hour the watcher's log stands in.
+  and keeps the account's level, points, experience, today's missions and
+  the running contest in `account/divoom.json`, named fields only. A part
+  that cannot be read is a warning on the run and keeps its last copy and
+  reading time. A document missing the fields read, and a copy that cannot
+  be written, are warnings too. A copy this build cannot use, such as a
+  newer portal's, is set aside as `account/divoom.set-aside-<time>.json`
+  and not written over.
 - With `phone_people` on, the same snapshot also reads Divoom's two follow
   lists and the threads of the posts whose count of comments changed since
   their thread was read, newest first, at most 10 a run. With
-  `phone_messages` on, it reads the message threads. Off, it reads neither,
-  and with `phone_messages` off it deletes `messages/divoom.json`. Each of
-  those calls takes the platform's lock for itself, after the posts are
-  stored. A failed read is a warning. A sign-in problem, a timeout or three
-  failures in a row end the people reads for that run, and after a sign-in
-  problem or a timeout the messages wait for the next run. A people copy
-  this build cannot use is set aside with a warning.
+  `phone_messages` on, it reads the newest 10 message threads. Off, it reads
+  neither, and with `phone_messages` off it deletes `messages/divoom.json`.
+  A people copy this build cannot use is set aside with a warning.
+- Those reads beyond the posts are made only when the portal reads Divoom
+  itself, after the posts are stored, and they give way first. Divoom
+  publishes no limit on reads, so:
+  - they run one at a time, 3 seconds apart, at most once an hour in
+    scheduled runs, and each takes the platform's lock for itself;
+  - the first one refused, or not answered in time, ends them for that run.
+    Nothing is retried. The time to the next doubles, up to 6 hours, and
+    halves again after each run with no refusal. A wait also holds for
+    Refresh and for `snapshot --again`;
+  - the alert command is told once, as `divoom extra reads`, and once more
+    when they work again;
+  - `extra/divoom.json` keeps two weeks of hours with the calls made and the
+    least number of requests they came to; `creator-portal status` prints
+    the last 24 hours. A run makes at least 8 requests, plus one for each
+    changed thread (at most 10) and one or more for messages (at most 11).
+  The posts are read every hour either way.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
@@ -522,7 +534,7 @@ any later ledger or calendar entry for the post outranks it.
 |---|---|
 | `serve [--port N] [--writes] [--open]` | The web portal |
 | `snapshot [--scheduled] [--again] [--platform P]` | Read every platform and store this hour |
-| `status` | Each platform's state, last good reading and any hold; the schedule; whether alerts can be sent |
+| `status` | Each platform's state, last good reading and any hold; the schedule; what the reads beyond Divoom's posts cost in the last 24 hours and when they run next; whether alerts can be sent |
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |

@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Config, PlatformCfg};
+use crate::extra::{Pace, Turn};
 use crate::platforms::{Cli, Problem};
 use crate::runner::{self, PlatformLock};
 use crate::store::{hour_of, now, RunRecord, Store};
@@ -139,6 +140,10 @@ pub struct PlatformResult {
     pub posts: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// How the reads beyond the posts ended, as the alerts read it
+    /// (`extra.rs`); the document has it in `warnings`.
+    #[serde(skip)]
+    pub extra: Option<Box<PlatformResult>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -207,8 +212,12 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     // Only unattended: a person at the screen sees the run's results.
     let (alert, followers) = if opts.scheduled {
         let local = t.to_zoned(jiff::tz::TimeZone::system());
+        // Beside the platforms, whether the reads beyond the posts were
+        // refused.
+        let mut news: Vec<PlatformResult> = out.clone();
+        news.extend(out.iter().filter_map(|r| r.extra.as_deref().cloned()));
         (
-            crate::alert::after_run(cfg, store, &hour, &out),
+            crate::alert::after_run(cfg, store, &hour, &news),
             crate::followers::after_run(cfg, store, &local),
         )
     } else {
@@ -227,13 +236,13 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
 }
 
 /// The hour `n` hours after `hour`.
-fn later(hour: &str, n: u32) -> Option<String> {
+pub(crate) fn later(hour: &str, n: u32) -> Option<String> {
     let t: jiff::Timestamp = hour.parse().ok()?;
     let n = jiff::SignedDuration::from_hours(i64::from(n));
     t.checked_add(n).ok().map(hour_of)
 }
 
-fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
+pub(crate) fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult {
     PlatformResult {
         platform: platform.to_string(),
         state: state.to_string(),
@@ -242,6 +251,7 @@ fn result(platform: &str, state: &str, detail: Option<String>) -> PlatformResult
         cli_version: None,
         posts: None,
         warnings: Vec::new(),
+        extra: None,
     }
 }
 
@@ -407,22 +417,15 @@ fn one(
         Ok((cli, (posts, accounts, warnings)))
     })();
 
-    let mut later = None;
+    let mut extra = None;
     let mut r = match read {
         Ok((cli, (posts, accounts, warnings))) => {
             let at = now();
             store.store_posts(&posts, hour, &at)?;
             store.store_accounts(&accounts, hour, &at)?;
-            // The account's level and the running contest, under the same
-            // lock; a part that cannot be read is a warning, not a failure.
             let mut warnings = warnings;
             if Cli::lists_follows(p) {
-                warnings.extend(crate::account::read(&cli, &data));
-                // What the phone copy carries only when the owner said so,
-                // read below once this lock is let go.
-                if cfg.phone_people || cfg.phone_messages {
-                    later = Some((cli.clone(), posts.clone()));
-                }
+                extra = Some((cli.clone(), posts.clone()));
                 if !cfg.phone_messages {
                     warnings.extend(crate::messages::forget(&data, &p.name));
                 }
@@ -439,6 +442,7 @@ fn one(
                 cli_version: cli.version.clone(),
                 posts: Some(posts.len()),
                 warnings,
+                extra: None,
             }
         }
         Err(problem) => {
@@ -451,22 +455,26 @@ fn one(
             result(&p.name, problem.state, Some(problem.detail))
         }
     };
-    // The phone's people and messages take the platform's lock for each
-    // call, so a reply or a refresh waits for one call at most.
+    // The account's level and the contest, and what the phone copy carries
+    // only when the owner said so. Each call takes the platform's lock for
+    // itself, so a reply or a refresh waits for one call at most; one that
+    // fails is a warning, not the platform's failure (`extra.rs`).
     drop(_lock);
-    if let Some((cli, posts)) = later {
-        let mut stopped = false;
-        if cfg.phone_people {
-            let (w, s) = crate::people::snapshot_read(&cli, &posts, &data);
-            r.warnings.extend(w);
-            stopped = s;
-        }
-        // After a sign-in or a timeout another call would only wait again.
-        if cfg.phone_messages && stopped {
-            r.warnings
-                .push("messages: not read, since the tool stopped answering; the next snapshot reads them".into());
-        } else if cfg.phone_messages {
-            r.warnings.extend(crate::messages::read(&cli, &data));
+    if let Some((cli, posts)) = extra {
+        match Pace::begin(&data, &p.name, hour, opts.again) {
+            Turn::Later(why) => r.warnings.extend(why),
+            Turn::Now(mut pace) => {
+                crate::account::read(&cli, &data, &mut pace);
+                if cfg.phone_people {
+                    crate::people::snapshot_read(&cli, &posts, &data, &mut pace);
+                }
+                if cfg.phone_messages {
+                    crate::messages::read(&cli, &data, &mut pace);
+                }
+                let (warnings, told) = pace.finish();
+                r.warnings.extend(warnings);
+                r.extra = told.map(Box::new);
+            }
         }
     }
     record(store, &r)?;
@@ -749,13 +757,23 @@ esac"#,
         assert_eq!(kept["rewards"]["level"], 4);
         assert!(kept.get("contest").is_none(), "never read, so absent");
 
-        // A newer portal's copy is set aside, not written over.
-        let file = data.join("account/divoom.json");
-        std::fs::write(&file, r#"{"schema":"creator-portal-account/v2"}"#).unwrap();
+        // The refusal makes the reads wait, whoever asks; the posts are read.
         let again = Options {
             again: true,
             ..opts
         };
+        let r = run(&cfg, &mut store, &again).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        let w = &r.platforms[0].warnings;
+        assert!(w[0].contains("after a refusal"), "{w:?}");
+        let cost = crate::extra::status(&data, "divoom", &r.hour);
+        assert_eq!(cost["every_hours"], 2);
+        assert_eq!(cost["last_24_hours"]["calls"], 2);
+
+        // A newer portal's copy is set aside, not written over.
+        std::fs::remove_dir_all(data.join("extra")).unwrap();
+        let file = data.join("account/divoom.json");
+        std::fs::write(&file, r#"{"schema":"creator-portal-account/v2"}"#).unwrap();
         let r = run(&cfg, &mut store, &again).unwrap();
         assert_eq!(r.platforms[0].state, "ok");
         assert!(r.platforms[0]
@@ -770,6 +788,7 @@ esac"#,
         assert_eq!(aside.len(), 1, "{aside:?}");
 
         // A copy that cannot be kept is a warning; the platform's read stands.
+        std::fs::remove_dir_all(data.join("extra")).unwrap();
         std::fs::remove_dir_all(data.join("account")).unwrap();
         std::fs::write(data.join("account"), "not a folder").unwrap();
         let r = run(&cfg, &mut store, &again).unwrap();
@@ -778,6 +797,68 @@ esac"#,
             .warnings
             .iter()
             .any(|w| w.starts_with("account: ")));
+    }
+
+    #[test]
+    fn a_refused_extra_read_is_told_once_and_the_platform_still_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let pixoo = fake_cli(
+            d.path(),
+            "pixoo",
+            r#"
+echo "$*" >> "$0.calls"
+case "$1 $2" in
+  "info --json") echo '{"schema":"cli-info/v1","name":"pixoo","version":"1.0.0","profiles":["social/v1"]}' ;;
+  "community accounts") echo '{"schema":"account-list/v1","items":[]}' ;;
+  "community posts") echo '{"schema":"post-list/v1","items":[]}' ;;
+  *) echo '{"error":{"code":"upstream","message":"answered ReturnCode 19"}}'; exit 5 ;;
+esac"#,
+        );
+        let tool = fake_cli(
+            d.path(),
+            "notify",
+            r#"for a; do last=$a; done
+printf '%s' "$last" > "$0.text""#,
+        );
+        let mut cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &pixoo)
+            }]),
+            phone_people: true,
+            phone_messages: true,
+            ..Config::default()
+        };
+        cfg.set("alert_command", &tool.display().to_string())
+            .unwrap();
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        let hash = runner::cdhash(&pixoo);
+        store
+            .accept_binary("divoom", &pixoo.display().to_string(), hash.as_deref())
+            .unwrap();
+        crate::alert::send_now(&cfg, &store, "a test").unwrap();
+        let opts = Options {
+            scheduled: true,
+            again: true,
+            only: vec![],
+        };
+        let r = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert!(r.alert.unwrap().sent);
+        let text = std::fs::read_to_string(format!("{}.text", tool.display())).unwrap();
+        assert!(text.contains("\ndivoom extra reads: Failed ("), "{text}");
+        assert!(text.contains("ReturnCode 19"), "{text}");
+        let calls = std::fs::read_to_string(format!("{}.calls", pixoo.display())).unwrap();
+        assert!(calls.contains("rewards"));
+        for after in ["contest", "followers", "following", "messages"] {
+            assert!(!calls.contains(after), "nothing after a refusal: {calls}");
+        }
+
+        let r = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(r.platforms[0].state, "ok", "the posts are read every hour");
+        assert!(r.alert.is_none(), "told once");
+        let calls = std::fs::read_to_string(format!("{}.calls", pixoo.display())).unwrap();
+        assert_eq!(calls.matches("rewards").count(), 1, "not asked again");
     }
 
     #[test]
@@ -796,7 +877,7 @@ case "$*" in
   "community posts list --json --limit"*) echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"900001","views":7,"likes":1,"comments":2,"shares":null,"saves":null}},{{"platform":"divoom","id":"900002","views":3,"likes":0,"comments":0,"shares":null,"saves":null}}]}}' ;;
   "community rewards --json") echo '{{"schema":"pixoo-community-rewards/v1","level":4,"missions":[]}}' ;;
   "community contest --json") echo '{{"schema":"pixoo-community-contest/v1","key":null,"announcements":[]}}' ;;
-  "community messages --json") echo '{{"schema":"pixoo-community-messages/v1","total":1,"truncated":false,"threads":[{{"user_id":900071,"name":"Commenter A","date":"2026-12-10T12:00:00Z","last_message":"Hello there"}}]}}' ;;
+  "community messages --json --limit 10") echo '{{"schema":"pixoo-community-messages/v1","total":1,"truncated":false,"threads":[{{"user_id":900071,"name":"Commenter A","date":"2026-12-10T12:00:00Z","last_message":"Hello there"}}]}}' ;;
   "community followers --json") cat {fx}/followers.json ;;
   "community following --json") cat {fx}/following.json ;;
   "community comments list --json -- 900001") cat {fx}/thread-900001.json ;;

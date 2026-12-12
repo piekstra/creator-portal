@@ -9,14 +9,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::inbox::LOCK_WAIT;
+use crate::extra::Pace;
 use crate::kept::{self, Fault};
 use crate::platforms::Cli;
-use crate::runner::{self, PlatformLock};
+use crate::runner;
 use crate::store::now;
 
 pub const SCHEMA: &str = "creator-portal-messages/v1";
 const MESSAGES: &str = "pixoo-community-messages/v1";
+/// The most threads one snapshot reads: the tool asks for a profile for each.
+const THREADS: usize = 10;
 const AGAIN: &str = "the next snapshot reads them again";
 
 fn path(data: &Path, platform: &str) -> PathBuf {
@@ -72,30 +74,30 @@ pub fn forget(data: &Path, platform: &str) -> Option<String> {
     }
 }
 
-/// Read the threads with the platform's tool, under its lock, and keep
-/// them in place of the last copy. A read or write that fails is one
-/// warning, and the last copy stays.
-pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
-    let got = match PlatformLock::acquire(data, &cli.cfg.name, LOCK_WAIT) {
-        Ok(Some(_lock)) => cli.pixoo_doc("messages", MESSAGES),
-        Ok(None) => return vec!["messages: another of the portal's calls on this platform is running; the next snapshot reads them".into()],
-        Err(e) => return vec![format!("messages: {e}")],
+/// Read the newest threads with the platform's tool, at `pace`, and keep
+/// them in place of the last copy. A read or write that fails is a warning,
+/// and the last copy stays.
+pub fn read(cli: &Cli, data: &Path, pace: &mut Pace) {
+    let limit = THREADS.to_string();
+    let Some(v) = pace.ask("messages", 1, || {
+        cli.pixoo_doc("messages", &["--limit", &limit], MESSAGES)
+    }) else {
+        return;
     };
-    let doc = match got {
-        Ok(v) if v["threads"].is_array() => shape(&v, &now()),
-        Ok(_) => {
-            return vec!["messages: the document holds no threads; the last copy stays".into()]
-        }
-        Err(p) => return vec![format!("messages: {}", p.detail)],
+    let Some(threads) = v["threads"].as_array() else {
+        pace.warnings
+            .push("messages: the document holds no threads; the last copy stays".into());
+        return;
     };
+    // The tool reads one profile for each thread it names.
+    pace.also(u32::try_from(threads.len()).unwrap_or(u32::MAX));
     let file = path(data, &cli.cfg.name);
     let written = file
         .parent()
         .map_or(Ok(()), crate::paths::ensure_private_dir)
-        .and_then(|()| kept::write(&file, &doc));
-    match written {
-        Ok(()) => Vec::new(),
-        Err(e) => vec![format!("messages: not kept: {e}")],
+        .and_then(|()| kept::write(&file, &shape(&v, &now())));
+    if let Err(e) = written {
+        pace.warnings.push(format!("messages: not kept: {e}"));
     }
 }
 

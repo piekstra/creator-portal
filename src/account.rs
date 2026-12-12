@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use crate::extra::Pace;
 use crate::kept::{self, Fault};
 use crate::platforms::Cli;
 use crate::runner;
@@ -127,14 +128,13 @@ fn holds(key: &str, doc: &Value) -> bool {
     }
 }
 
-/// Read each part with the platform's tool (the caller holds its lock) and
-/// keep what was read over the last copy. Never fails the platform: each
-/// part that could not be read, and a copy that could not be kept, is one
-/// warning, and the last copy stays with its reading time.
-pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
+/// Read each part with the platform's tool, at `pace`, and keep what was
+/// read over the last copy. Never fails the platform: each part that could
+/// not be read, and a copy that could not be kept, is a warning, and the
+/// last copy stays with its reading time.
+pub fn read(cli: &Cli, data: &Path, pace: &mut Pace) {
     let platform = cli.cfg.name.clone();
     let file = path(data, &platform);
-    let mut warnings = Vec::new();
     let mut doc = match kept(data, &platform) {
         Ok(Some(v)) => v,
         Ok(None) => json!({"schema": SCHEMA}),
@@ -143,23 +143,27 @@ pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
             let stamp = now().replace([':', '-'], "");
             let aside = file.with_extension(format!("set-aside-{stamp}.json"));
             if let Err(e) = std::fs::rename(&file, &aside) {
-                return vec![format!("account: {why}; it could not be set aside ({e}), so nothing was written over it")];
+                return pace.warnings.push(format!("account: {why}; it could not be set aside ({e}), so nothing was written over it"));
             }
-            warnings.push(format!("account: {why}; set aside as {}", aside.display()));
+            pace.warnings
+                .push(format!("account: {why}; set aside as {}", aside.display()));
             json!({"schema": SCHEMA})
         }
-        Err(Fault::Unread(why)) => return vec![format!("account: {why}")],
+        Err(Fault::Unread(why)) => return pace.warnings.push(format!("account: {why}")),
     };
-    for (key, want, shape) in [
-        ("rewards", REWARDS, rewards as fn(&Value, &str) -> Value),
-        ("contest", CONTEST, contest),
+    // `rewards` asks for the profile and the missions; `contest` for the
+    // contest, its entries and the announcements.
+    for (key, want, requests, shape) in [
+        ("rewards", REWARDS, 2, rewards as fn(&Value, &str) -> Value),
+        ("contest", CONTEST, 3, contest),
     ] {
-        match cli.pixoo_doc(key, want) {
-            Ok(v) if holds(key, &v) => doc[key] = shape(&v, &now()),
-            Ok(_) => warnings.push(format!(
+        let what = format!("account {key}");
+        match pace.ask(&what, requests, || cli.pixoo_doc(key, &[], want)) {
+            Some(v) if holds(key, &v) => doc[key] = shape(&v, &now()),
+            Some(_) => pace.warnings.push(format!(
                 "account {key}: the document holds none of the fields read; the last copy stays"
             )),
-            Err(p) => warnings.push(format!("account {key}: {}", p.detail)),
+            None => {}
         }
     }
     let kept = file
@@ -167,9 +171,8 @@ pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
         .map_or(Ok(()), crate::paths::ensure_private_dir)
         .and_then(|()| kept::write(&file, &doc));
     if let Err(e) = kept {
-        warnings.push(format!("account: not kept: {e}"));
+        pace.warnings.push(format!("account: not kept: {e}"));
     }
-    warnings
 }
 
 #[cfg(test)]

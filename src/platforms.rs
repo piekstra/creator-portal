@@ -373,9 +373,9 @@ impl Cli {
 
     /// One of `pixoo community`'s own documents (`rewards`, `contest`), read
     /// fresh and checked for its schema. Only a tool that lists follows has them.
-    pub fn pixoo_doc(&self, command: &str, want: &str) -> Result<Value, Problem> {
+    pub fn pixoo_doc(&self, command: &str, flags: &[&str], want: &str) -> Result<Value, Problem> {
         let what = format!("{} community {command}", self.cfg.program);
-        match self.call(&[command], &[], &[], READ_TIMEOUT) {
+        match self.call(&[command], flags, &[], READ_TIMEOUT) {
             Outcome::Ok(v) if v.get("schema").and_then(Value::as_str) == Some(want) => Ok(v),
             Outcome::Ok(v) => Err(Problem::new(
                 "unavailable",
