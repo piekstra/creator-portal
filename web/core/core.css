@@ -224,6 +224,20 @@
 .cp-pl-info h2 { margin: 0; font-size: 1.35em; }
 .cp-pl-info p { margin: 0; }
 .cp-pl-kind { color: var(--text-2); font-size: .78em; letter-spacing: .06em; text-transform: uppercase; }
+.cp-dv { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
+.cp-dv-stats { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+.cp-dv-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cp-dv-label { color: var(--text-2); font-size: .78em; letter-spacing: .06em; text-transform: uppercase; }
+.cp-dv-value { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cp-dv-note { font-size: .86em; }
+.cp-dv-missions { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cp-dv-mission { display: grid; grid-template-columns: 1.4em 1fr auto; gap: 8px; align-items: baseline; }
+.cp-dv-done .cp-dv-mission-name { color: var(--text-2); }
+.cp-dv-tick { font-weight: 700; color: var(--text-2); }
+.cp-dv-done .cp-dv-tick { color: var(--good-text, var(--text)); }
+.cp-dv-news h4 { margin: 14px 0 6px; font-size: .9em; }
+.cp-dv-news ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cp-dv-news li { overflow-wrap: anywhere; }
 .cp-pl-totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .cp-pl-totals .cp-num { font-weight: 600; font-variant-numeric: tabular-nums; }
 .cp-pl-strip { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; }

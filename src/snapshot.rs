@@ -412,6 +412,12 @@ fn one(
             let at = now();
             store.store_posts(&posts, hour, &at)?;
             store.store_accounts(&accounts, hour, &at)?;
+            // The account's level and the running contest, under the same
+            // lock; a part that cannot be read is a warning, not a failure.
+            let mut warnings = warnings;
+            if Cli::lists_follows(p) {
+                warnings.extend(crate::account::read(&cli, &data)?);
+            }
             if !opts.scheduled {
                 store.accept_binary(&p.name, &path_text, hash.as_deref())?;
                 store.clear_hold(&p.name)?;
@@ -670,6 +676,51 @@ esac"#
             .query_row("SELECT COUNT(*) FROM counts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn pixoo_s_level_and_contest_are_kept_and_one_that_fails_is_a_warning() {
+        let d = tempfile::tempdir().unwrap();
+        let pixoo = fake_cli(
+            d.path(),
+            "pixoo",
+            r#"
+case "$1 $2" in
+  "info --json") echo '{"schema":"cli-info/v1","name":"pixoo","version":"1.0.0","profiles":["social/v1"]}' ;;
+  "community accounts") echo '{"schema":"account-list/v1","items":[{"platform":"divoom","id":"dummy","name":"Example Studio","followers":7,"following":null,"posts":1}]}' ;;
+  "community posts") echo '{"schema":"post-list/v1","items":[{"platform":"divoom","id":"900001","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
+  "community rewards") echo '{"schema":"pixoo-community-rewards/v1","level":4,"tier":"Bronze","points":55,"experience_to_next_level":20,"next_level_experience":200,"missions":[]}' ;;
+  "community contest") echo '{"error":{"code":"network","message":"no answer"}}'; exit 1 ;;
+  *) exit 2 ;;
+esac"#,
+        );
+        let cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &pixoo)
+            }]),
+            ..Config::default()
+        };
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let opts = Options {
+            scheduled: false,
+            again: false,
+            only: vec![],
+        };
+        let r = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert!(
+            r.platforms[0]
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("account contest")),
+            "{:?}",
+            r.platforms[0].warnings
+        );
+        let kept = crate::account::kept(&data, "divoom").unwrap().unwrap();
+        assert_eq!(kept["rewards"]["level"], 4);
+        assert!(kept.get("contest").is_none(), "never read, so absent");
     }
 
     #[test]

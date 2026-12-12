@@ -74,6 +74,8 @@ export const api = {
   reception: (days = 30) => once(`reception:${days}`, () => call(`/api/reception?${q({ days })}`)),
   calendar: (from, to) => once(`calendar:${from}:${to}`, () => call(`/api/calendar?${q({ from, to })}`)),
   history: (platform, post) => once(`history:${platform}:${post}`, () => call(`/api/history?${q({ platform, post })}`)),
+  /** The account's level and the running contest, as the snapshot last read them; runs no tool. */
+  account: () => once("account", () => call("/api/account")),
   playlists: () => once("playlists", () => call("/api/playlists")),
   /** Measure the cuts again; with live, also read the account's lists (signs in: at the screen only). */
   refreshPlaylists: async (live = false) => {

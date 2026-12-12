@@ -1,7 +1,8 @@
 //! The copy of the portal a phone reads: one read-only document holding what
 //! Content, Calendar and Reception show, with each number's reading time,
 //! the design art at 64 by 64, and how many comments waited when the Inbox
-//! was last read. It holds no comment, no commenter and no follower: those
+//! was last read, and the account's own level and the running contest
+//! (`account.rs`). It holds no comment, no commenter and no follower: those
 //! stay on this computer. Making it calls no platform tool.
 
 use std::collections::BTreeMap;
@@ -85,6 +86,7 @@ pub fn document(cfg: &Config, store: &Store, data: &Path) -> Result<Value, CliEr
         "history": history,
         "history_days": HISTORY_DAYS,
         "inbox": inbox::seen(data),
+        "account": crate::account::all(data, &cfg.platforms().into_iter().map(|p| p.name).collect::<Vec<_>>()),
         "art": drawings(cfg, &content),
     }))
 }
@@ -198,6 +200,7 @@ mod tests {
         crate::inbox::keep_seen(&data, &read).unwrap();
         let doc = document(&cfg, &store, &data).unwrap();
         assert_eq!(doc["inbox"]["divoom"]["waiting"], 1);
+        assert!(doc["account"].as_object().unwrap().is_empty(), "never read");
         let said = doc.to_string();
         for theirs in ["Commenter", "Follower", "Lovely"] {
             assert!(!said.contains(theirs), "{theirs}");

@@ -35,8 +35,8 @@ workspace of sortable tables, sparklines and a command palette (⌘K); and
 **Panel**, each design in a device bezel with its numbers as read-outs.
 Every view has an address (`#/content`, `#/design/<slug>`,
 `#/post/<platform>/<id>`, `#/post/<platform>/<id>/<comment>`,
-`#/calendar/<date>`, `#/reception/<days>`, `#/playlists`, `#/people`,
-`#/inbox`), so a link from one look opens in another. The Inbox reads every
+`#/calendar/<date>`, `#/reception/<days>`, `#/divoom`, `#/playlists`,
+`#/people`, `#/inbox`), so a link from one look opens in another. The Inbox reads every
 platform only when you open it and say so.
 
 A count a platform does not report shows as "—" and is stored as null,
@@ -104,6 +104,12 @@ SQLite database it fills once an hour, and nothing else:
   the log's newest line is two hours old, which means the watcher has
   stopped. A log line never replaces a reading the portal took in the same
   hour.
+- Divoom's snapshot also reads `pixoo community rewards` and `contest`,
+  under the same lock, and keeps the account's level, points, experience,
+  today's missions and the running contest in `account/divoom.json`, named
+  fields only. A part that cannot be read is a warning on the run and keeps
+  its last copy and reading time. It is read only when the portal reads
+  Divoom itself, not in an hour the watcher's log stands in.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
@@ -303,6 +309,7 @@ and no others.
 | Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers |
 | Each post's last seven days by the hour | Its history before that |
 | How many comments waited on each platform when the Inbox was last read, and when that was | The Inbox itself |
+| Divoom: your level, points, experience and today's missions, and the gallery's running contest with Divoom's announcements | |
 | Each design's art at 64 by 64 pixels, when its file is a GIF | Playlists and tunes |
 | | Refresh, links and replies |
 
