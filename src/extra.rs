@@ -214,7 +214,10 @@ impl Pace {
                     return None;
                 }
                 // The next call would meet the same.
-                self.stopped = matches!(p.state, "signin" | "blocked" | "missing" | "timeout");
+                self.stopped = matches!(
+                    p.state,
+                    "signin" | "blocked" | "missing" | "timeout" | "profile"
+                );
                 self.warnings.push(why);
                 None
             }
@@ -402,6 +405,14 @@ mod tests {
             go(d.path(), 1, &["unavailable", "ok"]),
             Some((2, Some("ok".into())))
         );
+    }
+
+    #[test]
+    fn a_profile_to_set_stops_the_reads_and_does_not_lengthen_the_wait() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(go(d.path(), 0, &["ok", "profile", "ok"]), Some((2, None)));
+        assert_eq!(status(d.path(), D, &hour(0))["every_hours"], 1);
+        assert_eq!(go(d.path(), 1, &["ok"]), Some((1, Some("ok".into()))));
     }
 
     #[test]

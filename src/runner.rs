@@ -45,6 +45,19 @@ impl Outcome {
         matches!(self, Outcome::Failed { code: 3, .. })
     }
 
+    /// Exit 2 over the profile: `--profile` is missing, or names one the
+    /// tool does not have (pk-cli-config's words), or the tool predates the
+    /// flag (clap's). The tool asked the platform nothing.
+    pub fn refused_profile(&self) -> bool {
+        const SAID: [&str; 4] = [
+            "needs `--profile",
+            "no profile `",
+            "is not a profile name",
+            "unexpected argument '--profile'",
+        ];
+        matches!(self, Outcome::Failed { code: 2, message, .. } if SAID.iter().any(|s| message.contains(s)))
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Outcome::Ok(_) => "ok".into(),
@@ -95,7 +108,7 @@ fn is_executable(p: &Path) -> bool {
 }
 
 /// The arguments for one profile command on `platform`: the prefix, the
-/// command, `--json`, the platform's own arguments, then `--` and the
+/// command, `--json`, the profile, the platform's own arguments, then `--` and the
 /// positionals, so a comment that starts with `-` is never read as a flag.
 pub fn argv(
     platform: &PlatformCfg,
@@ -106,6 +119,7 @@ pub fn argv(
     let mut a: Vec<String> = platform.prefix.clone();
     a.extend(command.iter().map(|s| s.to_string()));
     a.push("--json".into());
+    a.extend(platform.profile_args());
     a.extend(platform.args.iter().cloned());
     a.extend(flags.iter().map(|s| s.to_string()));
     if !positionals.is_empty() {
@@ -197,11 +211,16 @@ pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
             }
         }
     };
+    outcome(code, &stdout, &stderr)
+}
+
+/// What an exit came to: the JSON document, or the tool's own error.
+pub fn outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Outcome {
     let doc: Option<Value> = serde_json::from_str(stdout.trim()).ok();
     match code {
         Some(0) => match doc {
             Some(v) => Outcome::Ok(v),
-            None => Outcome::BadOutput(first_line(&stdout)),
+            None => Outcome::BadOutput(first_line(stdout)),
         },
         code => {
             let err = doc.as_ref().and_then(|d| d.get("error"));
@@ -209,7 +228,7 @@ pub fn run(program: &Path, args: &[String], timeout: Duration) -> Outcome {
                 .and_then(|e| e.get("message"))
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .unwrap_or_else(|| last_line(&stderr));
+                .unwrap_or_else(|| last_line(stderr));
             let remedy = err
                 .and_then(|e| e.get("remedy"))
                 .and_then(Value::as_str)
@@ -240,10 +259,12 @@ fn first_line(s: &str) -> String {
         .collect()
 }
 
+/// The last line, or the one that says the tool takes no `--profile`: clap
+/// ends with how to get help.
 fn last_line(s: &str) -> String {
     s.lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
+        .find(|l| l.contains("unexpected argument '--profile'"))
+        .or_else(|| s.lines().rev().find(|l| !l.trim().is_empty()))
         .unwrap_or("no message")
         .chars()
         .take(300)
@@ -354,6 +375,7 @@ mod tests {
             args: vec!["--platform".into(), "instagram".into()],
             legacy: None,
             disabled: false,
+            profile: None,
         };
         let a = argv(
             &p,
@@ -376,6 +398,37 @@ mod tests {
                 "-- hi"
             ]
         );
+    }
+
+    #[test]
+    fn a_profile_goes_before_the_double_dash_and_only_when_set() {
+        let mut p = crate::config::Config::default().platform("divoom").unwrap();
+        let reply = |p: &PlatformCfg| argv(p, &["comments", "reply"], &["--force"], &["1", "hi"]);
+        assert!(!reply(&p).contains(&"--profile".to_string()));
+        p.profile = Some(pk_cli_config::profile::ProfileName::parse("work").unwrap());
+        assert_eq!(
+            reply(&p),
+            [
+                "community",
+                "comments",
+                "reply",
+                "--json",
+                "--profile",
+                "work",
+                "--force",
+                "--",
+                "1",
+                "hi"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_without_the_flag_says_so_and_not_how_to_get_help() {
+        let said = "error: unexpected argument '--profile' found\n\nUsage: pixoo [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n";
+        let o = outcome(Some(2), "", said);
+        assert!(o.refused_profile(), "{}", o.describe());
+        assert!(!outcome(Some(2), "", &said.replace("--profile", "--colour")).refused_profile());
     }
 
     #[test]

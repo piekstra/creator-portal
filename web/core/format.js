@@ -25,6 +25,8 @@ export const STATES = {
   held: ["Held for you", "warning"],
   busy: ["Busy", "warning"],
   signin: ["Sign-in needs renewing", "serious"],
+  profile: ["Profile to set", "serious"],
+  account: ["Profile is another account", "serious"],
   blocked: ["App blocked", "serious"],
   missing: ["CLI not installed", "serious"],
   unavailable: ["Not social/v1", "serious"],

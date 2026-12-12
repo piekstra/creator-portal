@@ -31,10 +31,14 @@ pub struct PlatformStatus {
     pub program: String,
     /// Hours between its scheduled reads (`read_every`).
     pub read_every: u32,
+    /// The profile its tool is given; none when none is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// `ok`, `stale` (the last good snapshot is older than its pace and two
     /// hours more: three hours for an hourly platform),
     /// `held` (waits for a person), `signin` (the sign-in needs renewing),
-    /// `blocked` (the platform has blocked the app), `unavailable`, `missing`, `busy`, `timeout`, `failed`, `never`.
+    /// `blocked` (the platform has blocked the app), `unavailable`, `missing`, `busy`, `timeout`, `failed`,
+    /// `profile` (its tool wants another `--profile`), `account` (the profile is not the account stored), `never`.
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -106,6 +110,7 @@ pub fn status(cfg: &Config, store: &Store) -> Result<Vec<PlatformStatus>, CliErr
             platform: p.name.clone(),
             program: p.program.clone(),
             read_every: every,
+            profile: p.profile.as_ref().map(|n| n.to_string()),
             state,
             detail,
             last_ok: last_ok.as_ref().map(|l| l.0.clone()),

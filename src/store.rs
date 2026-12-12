@@ -8,6 +8,7 @@
 //! `runs` table says why, so a chart shows a gap rather than a line drawn
 //! across it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use pk_cli_core::CliError;
@@ -255,13 +256,13 @@ impl Store {
     }
 
     /// The latest hour at which a run called `platform`'s tool, whatever it
-    /// answered. A run that was held, skipped, busy or found no tool did not,
-    /// nor did one that imported a watcher's counts.
+    /// answered. A run that was held, skipped, busy or found no tool did not
+    /// reach the platform, nor did one whose tool refused its profile, nor one that imported a watcher's counts.
     pub fn last_call_hour(&self, platform: &str) -> Result<Option<String>, CliError> {
         self.conn
             .query_row(
                 "SELECT hour FROM runs WHERE platform = ?1
-                 AND state NOT IN ('skipped', 'held', 'busy', 'missing')
+                 AND state NOT IN ('skipped', 'held', 'busy', 'missing', 'profile')
                  AND (mode IS NULL OR mode != 'watcher')
                  ORDER BY hour DESC LIMIT 1",
                 params![platform],
@@ -269,6 +270,26 @@ impl Store {
             )
             .optional()
             .map_err(sql)
+    }
+
+    /// The ids of the accounts stored for `platform`; not the empty one a
+    /// tool that names none is stored under.
+    pub fn account_ids(&self, platform: &str) -> Result<HashSet<String>, CliError> {
+        self.ids(
+            "SELECT id FROM accounts WHERE platform = ?1 AND id != ''",
+            platform,
+        )
+    }
+
+    /// The ids of every post stored for `platform`.
+    pub fn post_ids(&self, platform: &str) -> Result<HashSet<String>, CliError> {
+        self.ids("SELECT id FROM posts WHERE platform = ?1", platform)
+    }
+
+    fn ids(&self, query: &str, platform: &str) -> Result<HashSet<String>, CliError> {
+        let mut st = self.conn.prepare(query).map_err(sql)?;
+        let rows = st.query_map(params![platform], |r| r.get(0)).map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
     }
 
     /// Whether this platform's snapshot for `hour` already worked.

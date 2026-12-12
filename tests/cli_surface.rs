@@ -268,6 +268,35 @@ fn settings_round_trip_and_ledgers_are_listed() {
     assert_eq!(e.json(&["ledger", "remove", "~/nope.json"]).0, 4);
 }
 
+#[test]
+fn a_profile_is_set_shown_and_cleared_for_one_platform() {
+    let e = Env::new();
+    let set = |value: &str| e.json(&["config", "set", "profile.divoom", value]);
+    let (code, v) = set("work");
+    assert_eq!(code, 0);
+    assert_eq!(v["profiles"], serde_json::json!({"divoom": "work"}));
+    assert!(v.get("platforms").is_none(), "the built-in list stays so");
+
+    let (_, v) = e.json(&["config", "show"]);
+    assert_eq!(v["platforms"][0]["profile"], "work");
+    assert!(v["platforms"][1].get("profile").is_none());
+    let (_, v) = e.json(&["status"]);
+    assert_eq!(v["platforms"][0]["profile"], "work");
+    assert!(v["platforms"][1].get("profile").is_none());
+    let out = e.cmd().arg("status").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    assert!(text.contains("profile") && text.contains("work"), "{text}");
+
+    let (code, v) = set("Not A Name");
+    assert_eq!((code, v["error"]["code"].as_str()), (2, Some("usage")));
+    let (code, v) = e.json(&["config", "set", "profile.myspace", "work"]);
+    assert_eq!((code, v["error"]["code"].as_str()), (2, Some("usage")));
+    assert_eq!(set("").0, 0);
+    let left = std::fs::read_to_string(e.root.join("config.json")).unwrap();
+    let left: Value = serde_json::from_str(&left).unwrap();
+    assert_eq!(left, serde_json::json!({}), "as if never set");
+}
+
 /// A post whose title is a design's is suggested, never joined, until the
 /// person links it: --dry-run lists it, a run that cannot ask exits 6, and
 /// --force links it.

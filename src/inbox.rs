@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::config::{Config, PlatformCfg};
 use crate::platforms::{app_blocked, parse, Cli, Problem};
+use crate::profile;
 use crate::runner::{Outcome, PlatformLock};
 use crate::store::{ReplyAttempt, Store};
 
@@ -154,7 +155,7 @@ fn read_one(p: &PlatformCfg, data: &std::path::Path) -> (PlatformState, Vec<Wait
         Ok(c) => c,
         Err(problem) => return failed(p, problem),
     };
-    let got = cli.unanswered();
+    let got = profile::check(&cli, data).and_then(|()| cli.unanswered());
     drop(lock);
     match got {
         Ok(u) => {
@@ -294,7 +295,7 @@ pub struct Sent {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Refusal {
     /// `invalid`, `busy`, `answered`, `ours`, `gone`, `unavailable`,
-    /// `blocked`, `signin`, `failed`.
+    /// `blocked`, `signin`, `profile`, `account`, `failed`.
     pub state: String,
     pub detail: String,
 }
@@ -361,6 +362,7 @@ fn lock(store: &Store, a: &Action) -> Result<PlatformLock, Refusal> {
 pub fn preview(cfg: &Config, store: &Store, a: &Action) -> Result<Preview, Refusal> {
     let cli = open(cfg, a)?;
     let _lock = lock(store, a)?;
+    profile::check(&cli, &store.dir).map_err(Refusal::from_problem)?;
     let mut threads = reread(&cli, a)?;
     still_waiting(&mut threads, a)?;
     let dry = match cli.reply(&a.post_id, &a.comment_id, &a.text, a.like, true) {
@@ -391,6 +393,7 @@ pub fn preview(cfg: &Config, store: &Store, a: &Action) -> Result<Preview, Refus
 pub fn send(cfg: &Config, store: &Store, a: &Action) -> Result<Sent, Refusal> {
     let cli = open(cfg, a)?;
     let _lock = lock(store, a)?;
+    profile::check(&cli, &store.dir).map_err(Refusal::from_problem)?;
     let mut threads = reread(&cli, a)?;
     still_waiting(&mut threads, a)?;
     let fail = |e: pk_cli_core::CliError| Refusal::new("failed", e.to_string());
@@ -601,6 +604,7 @@ pub mod tests {
             args: vec![],
             legacy: None,
             disabled: false,
+            profile: None,
         };
         let cfg = Config {
             platforms: Some(vec![p]),
@@ -704,6 +708,58 @@ pub mod tests {
             1,
             "the next preview shows the attempt whose fate is unknown"
         );
+    }
+
+    #[test]
+    fn a_reply_goes_out_only_as_the_account_stored() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut cfg, mut store, cli) = fake(d.path(), "ok");
+        // The same stand-in behind two profiles of two accounts.
+        let dir = d.path().join("profiled");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/profiled/cli.sh"
+        );
+        std::os::unix::fs::symlink(script, dir.join("tool")).unwrap();
+        for name in ["work", "home"] {
+            let body = format!(
+                r#"case "$1 $2" in
+  "accounts list") echo '{{"schema":"account-list/v1","items":[{{"platform":"youtube","id":"dummy-{name}","name":"Example Studio","followers":null,"following":null,"posts":null}}]}}' ;;
+  "posts list") echo '{{"schema":"post-list/v1","items":[]}}' ;;
+  *) exec {} "$@" ;;
+esac"#,
+                cli.join("cli.sh").display()
+            );
+            std::fs::write(dir.join(format!("tool-{name}")), body).unwrap();
+        }
+        cfg.platforms.as_mut().unwrap()[0].program = dir.join("tool").display().to_string();
+        let hour = "2026-12-12T10:00:00Z";
+        let stored = pk_cli_social::Account::new("youtube", "dummy-work", "Example Studio");
+        store.store_accounts(&[stored], hour, hour).unwrap();
+
+        assert_eq!(
+            preview(&cfg, &store, &action()).unwrap_err().state,
+            "profile"
+        );
+        cfg.set("profile.youtube", "home").unwrap();
+        assert_eq!(
+            preview(&cfg, &store, &action()).unwrap_err().state,
+            "account"
+        );
+        assert_eq!(send(&cfg, &store, &action()).unwrap_err().state, "account");
+        assert_eq!(sends(&cli), 0);
+        assert!(store.reply_log(10).unwrap().is_empty());
+
+        cfg.set("profile.youtube", "work").unwrap();
+        preview(&cfg, &store, &action()).unwrap();
+        assert_eq!(send(&cfg, &store, &action()).unwrap().outcome, "sent");
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.contains(
+            "comments reply --json --profile work --force -- dummyVid001 UgzDummyComment01 Thank you!"
+        ));
+        let asked = calls.matches("accounts list --json --profile work").count();
+        assert_eq!(asked, 1, "compared once, then remembered");
     }
 
     #[test]

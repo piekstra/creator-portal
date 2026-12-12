@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 
 use crate::config::{self, Config};
 use crate::kept;
+use crate::platforms::Cli;
+use crate::profile;
 use crate::runner::{self, FileLock, Outcome, PlatformLock};
 use crate::store::{self, Store};
 use crate::views::{self, PostRow, Records};
@@ -569,23 +571,11 @@ fn pixoo(cfg: &Config) -> Result<PathBuf, String> {
     runner::resolve(&program).ok_or_else(|| format!("{program} is not installed"))
 }
 
-fn call(program: &Path, args: &[&str], timeout: Duration) -> Result<Value, String> {
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    match runner::run(program, &args, timeout) {
-        Outcome::Ok(v) => Ok(v),
-        o => Err(format!(
-            "{} {}: {}",
-            program.display(),
-            args.join(" "),
-            o.describe()
-        )),
-    }
-}
-
 /// Read the account's lists with the platform tool. It signs in with the
 /// Keychain, so this runs only when a person asks, at the screen. It holds
 /// the platform's lock throughout, as every signed-in call does, so it never
-/// overlaps the hourly snapshot or a reply.
+/// overlaps the hourly snapshot or a reply. The tool is given the profile
+/// of the platform whose lists these are.
 fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, String> {
     let pixoo = pixoo(cfg)?;
     let platform = cfg.watcher_platform();
@@ -595,7 +585,26 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
             "busy: another of the portal's calls to {platform} is running; ask again when it is done"
         ));
     };
-    let list = call(&pixoo, &["playlist", "list", "--json"], LIVE_TIMEOUT)?;
+    let named = cfg.profile(&platform);
+    if let (Some(_), Ok(p)) = (&named, cfg.platform(&platform)) {
+        Cli::probe(&p)
+            .and_then(|cli| profile::check(&cli, data))
+            .map_err(|p| p.detail)?;
+    }
+    let call = |args: &[&str]| -> Result<Value, String> {
+        let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        args.extend(config::profile_args(named.as_ref()));
+        let program = pixoo.display().to_string();
+        let what = format!("{program} {}", args.join(" "));
+        match runner::run(&pixoo, &args, LIVE_TIMEOUT) {
+            Outcome::Ok(v) => Ok(v),
+            o if o.refused_profile() => {
+                Err(profile::refused(&platform, &program, named.as_ref(), &what, &o).detail)
+            }
+            o => Err(format!("{what}: {}", o.describe())),
+        }
+    };
+    let list = call(&["playlist", "list", "--json"])?;
     if list["schema"] != "pixoo-playlist-list/v1" {
         return Err(format!("playlist list: schema {}", list["schema"]));
     }
@@ -604,11 +613,7 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
         let Some(id) = p["play_id"].as_i64() else {
             continue;
         };
-        let show = call(
-            &pixoo,
-            &["playlist", "show", &id.to_string(), "--json"],
-            LIVE_TIMEOUT,
-        )?;
+        let show = call(&["playlist", "show", &id.to_string(), "--json"])?;
         lists.push(show);
     }
     let n = lists.len();

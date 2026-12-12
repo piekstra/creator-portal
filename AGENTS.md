@@ -11,6 +11,7 @@ why it is built this way; read it first.
 | `src/config.rs`, `src/paths.rs` | Settings (pk-cli-config) and the data directory |
 | `src/runner.rs` | Running a platform tool: PATH lookup, `--json`, timeouts, the family's error document, per-platform locks, code-signature hashes |
 | `src/platforms.rs` | One platform: `info` probe, the profile check, reads, the reply call, and the read-only adapter for `pixoo community`'s own documents |
+| `src/profile.rs` | The profile each platform's tool is given: its refusals (state `profile`), and whether it is the account stored (state `account`) |
 | `src/store.rs` | The SQLite store: migrations, backups, runs, posts, counts, accounts, holds, links, reply attempts |
 | `src/snapshot.rs` | One hourly snapshot and the rules that keep a scheduled run from raising a dialog |
 | `src/alert.rs` | A scheduled run's stops and returns, sent once through the configured alert tool; the checked, unattended call that `followers.rs` also makes |
@@ -42,14 +43,25 @@ why it is built this way; read it first.
   platform token, calls no platform API itself, and takes the per-platform lock for
   every call it makes. (`pixoo tune render` is not such a call: it makes a
   sound file offline, with no account, network or Keychain.)
+- **A tool is given its platform's profile.** Every command that uses an
+  account carries `PlatformCfg::profile_args` (`runner::argv` adds it; a
+  call made another way adds it itself), and nothing is passed when none is
+  set. `info` and `pixoo tune render` use no account and never carry it. A
+  refused profile (exit 2) is not a refusal at the platform: no hold, no
+  longer wait.
+- **One account per platform.** Before something read with a profile is
+  stored or kept, or a reply is sent, `profile::same_account` (a snapshot)
+  or `profile::check` (any other call, under the platform's lock) says it is
+  the account stored.
 - **Unreported is not zero.** A count a platform does not report is null in
   the store, in every document and in the page. Never default it to 0.
 - **History is never invented.** A view shows the age of each number and
   shows a missing hour as missing. Never interpolate, and never present an
   old reading as current.
 - **Unattended runs raise no dialog.** A scheduled run calls a platform
-  tool's binary that has not run at the screen only as
-  `auth key --no-dialog --json`, which cannot raise a dialog. It accepts
+  tool's binary that has not run at the screen (with the profile it is
+  given now) only as `auth key --no-dialog --json`, which cannot raise a
+  dialog. It accepts
   the build when that build read its key with grant `always`, and
   otherwise holds the platform, as it holds one whose call timed out
   (`snapshot.rs`). The alert tool and the followers card's command have no
@@ -103,6 +115,8 @@ installed) and an offline smoke run.
   `tests/playlists.rs` drives `playlists` with stand-in Pixoo and plan
   tools that log every call, and `tests/people.rs` does the same for
   `comments` and `people`.
+  `tests/fixtures/profiled/` stands in for a tool that requires
+  `--profile`.
   `tests/no_personal_data.rs` scans tracked files.
 - Platform tools are stand-ins: shell scripts that print fixture documents
   (`tests/fixtures/fake-social/`, and the ones written inside the tests).

@@ -78,7 +78,15 @@ pub struct Attempt {
 pub fn stopped(state: &str) -> bool {
     matches!(
         state,
-        "held" | "signin" | "blocked" | "missing" | "unavailable" | "timeout" | "failed"
+        "held"
+            | "signin"
+            | "blocked"
+            | "missing"
+            | "unavailable"
+            | "timeout"
+            | "failed"
+            | "profile"
+            | "account"
     )
 }
 
@@ -140,6 +148,8 @@ fn label(state: &str) -> &str {
         "unavailable" => "Not social/v1",
         "timeout" => "Timed out",
         "failed" => "Failed",
+        "profile" => "Profile to set",
+        "account" => "Profile is another account",
         other => other,
     }
 }

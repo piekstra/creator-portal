@@ -22,6 +22,7 @@ use crate::extra::Pace;
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
+use crate::profile;
 use crate::runner::{self, FileLock, PlatformLock};
 use crate::store;
 use crate::views::PostRow;
@@ -265,6 +266,7 @@ pub fn read_thread(
 ) -> Result<Thread, Problem> {
     let _lock = lock(data, platform, LOCK_WAIT)?;
     let cli = open(cfg, platform)?;
+    profile::check(&cli, data)?;
     let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays, None)?;
     Ok(thread)
 }
@@ -651,6 +653,7 @@ pub fn refresh(
     };
     let opened = lock(data, platform, LOCK_WAIT).and_then(|_lock| {
         let cli = open(cfg, platform)?;
+        profile::check(&cli, data)?;
         prune(data, platform, &on_platform(posts, platform))?;
         Ok(cli)
     });
@@ -1011,6 +1014,7 @@ mod tests {
             args: vec![],
             legacy: None,
             disabled: false,
+            profile: None,
         })
         .unwrap()
     }

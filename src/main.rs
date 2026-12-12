@@ -24,6 +24,7 @@ mod phone;
 mod plan;
 mod platforms;
 mod playlists;
+mod profile;
 mod publish;
 mod runner;
 mod schedule;
@@ -314,7 +315,9 @@ enum ConfigCmd {
     Show,
     /// Print the settings file's path.
     Path,
-    /// Set a key (an empty value clears it). `art`, `art_face` and
+    /// Set a key (an empty value clears it). `profile.<platform>` takes the
+    /// account's profile in that platform's tool, passed to it as
+    /// `--profile`. `art`, `art_face` and
     /// `flow_tool` take comma-separated values: path templates with
     /// `{slug}` for the first two, a program then its arguments for the last.
     Set { key: String, value: String },
@@ -572,7 +575,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 }
                 let rows: Vec<Value> = st
                     .iter()
-                    .map(|p| json!({"platform": p.platform, "read_every": format!("{} h", p.read_every), "state": p.state, "last_ok": p.last_ok, "detail": p.detail}))
+                    .map(|p| json!({"platform": p.platform, "profile": p.profile.as_deref().unwrap_or("-"), "read_every": format!("{} h", p.read_every), "state": p.state, "last_ok": p.last_ok, "detail": p.detail}))
                     .collect();
                 output::table(&rows);
             });
@@ -1255,7 +1258,7 @@ fn exit_after_document() -> ! {
 fn refusal(r: inbox::Refusal) -> CliError {
     let msg = format!("{}: {}", r.state, r.detail);
     match r.state.as_str() {
-        "invalid" => CliError::Usage(msg),
+        "invalid" | "profile" | "account" => CliError::Usage(msg),
         "signin" => CliError::Auth(msg),
         "gone" => CliError::NotFound(msg),
         "blocked" | "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
