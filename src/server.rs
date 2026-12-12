@@ -473,7 +473,14 @@ fn get_api(state: &State, path: &str, q: &HashMap<String, String>) -> Result<Val
         }
         "/api/account" => {
             let names: Vec<String> = cfg.platforms().into_iter().map(|p| p.name).collect();
-            json!({"platforms": crate::account::all(&state.data, &names)})
+            let mut all = crate::account::all(&state.data, &names);
+            for name in &names {
+                if let Ok(Some(m)) = crate::messages::kept(&state.data, name) {
+                    let a = all.entry(name.clone()).or_insert_with(|| json!({}));
+                    a["messages"] = m;
+                }
+            }
+            json!({"platforms": all})
         }
         "/api/playlists" => serde_json::to_value(crate::playlists::view(
             &cfg,

@@ -114,7 +114,22 @@ test("the copy answers as the portal would, and what it lacks is said", async ()
   await assert.rejects(phone.api.account(), /not in this copy/, "an older copy has no account");
   phone.use({ account: { divoom: { rewards: { level: 4 } } } });
   assert.equal((await phone.api.account()).platforms.divoom.rewards.level, 4);
-  for (const k of ["inbox", "thread", "people", "snapshot", "link", "replySend"]) await assert.rejects(phone.api[k](), /on your Mac/);
+  assert.equal(phone.hasPeople(), false);
+  await assert.rejects(phone.api.people(), /on your Mac/, "no people unless the copy carries them");
+
+  const c1 = { comment_id: "c1", author: "Commenter A", text: "Lovely", yours: false, answered: false, replies: [] };
+  phone.use({
+    account: { divoom: { rewards: { level: 4 } } },
+    people: { divoom: { followers: { read_at: "2026-12-10T12:00:00Z", count: 1 }, comments: { posts: 1 }, people: [{ name: "Commenter A", follows_you: true }], threads: { 900001: { read_at: "2026-12-10T12:00:00Z", comments: [c1] } }, unanswered: [{ post_id: "900001", comment_id: "c1", author: "Commenter A", text: "Lovely" }] } },
+  });
+  assert.equal(phone.hasPeople(), true);
+  const people = await phone.api.people();
+  assert.deepEqual(people.platforms.map((p) => [p.platform, p.people.length]), [["divoom", 1]]);
+  assert.equal((await phone.api.thread("divoom", "900001")).thread.comments[0].author, "Commenter A");
+  assert.equal((await phone.api.thread("divoom", "900009")).thread, null, "not read is null, not empty");
+  assert.equal((await phone.api.account()).platforms.divoom.unanswered[0].comment_id, "c1");
+  await assert.rejects(phone.api.readThread("divoom", "900001"), /on your Mac/, "the phone runs no tool");
+  for (const k of ["inbox", "readThread", "refreshPeople", "snapshot", "link", "replySend"]) await assert.rejects(phone.api[k](), /on your Mac/);
 });
 
 test("the sign-in asks for the one permission and comes back to this page", () => {

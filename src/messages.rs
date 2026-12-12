@@ -1,0 +1,93 @@
+//! The account's direct-message threads, read by the snapshot when the
+//! phone copy carries them (`phone_messages`) and kept as one file per
+//! platform: each thread's name, time and last message, newest first.
+//! `pixoo community messages` gives only the last message of each thread,
+//! and does not say whose it is. Other people's words: shown as text.
+//! The person's user id is not kept.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::kept::{self, Fault};
+use crate::platforms::Cli;
+use crate::runner;
+use crate::store::now;
+
+pub const SCHEMA: &str = "creator-portal-messages/v1";
+const MESSAGES: &str = "pixoo-community-messages/v1";
+const AGAIN: &str = "the next snapshot reads them again";
+
+fn path(data: &Path, platform: &str) -> PathBuf {
+    data.join("messages")
+        .join(format!("{}.json", runner::safe_name(platform)))
+}
+
+/// What is kept for `platform`, if anything.
+pub fn kept(data: &Path, platform: &str) -> Result<Option<Value>, Fault> {
+    kept::read(&path(data, platform), "/schema", SCHEMA, AGAIN)
+}
+
+/// The fields of a messages document the portal keeps.
+pub fn shape(doc: &Value, at: &str) -> Value {
+    let threads: Vec<Value> = doc["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            json!({
+                "name": t["name"].as_str(),
+                "date": t["date"].as_str(),
+                "last_message": t["last_message"].as_str().unwrap_or(""),
+            })
+        })
+        .collect();
+    json!({
+        "schema": SCHEMA,
+        "read_at": at,
+        "threads": threads,
+        "total": doc["total"].as_u64(),
+        "truncated": doc["truncated"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Read the threads with the platform's tool (the caller holds its lock)
+/// and keep them in place of the last copy. A read or write that fails is
+/// one warning, and the last copy stays.
+pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
+    let doc = match cli.pixoo_doc("messages", MESSAGES) {
+        Ok(v) if v["threads"].is_array() => shape(&v, &now()),
+        Ok(_) => {
+            return vec!["messages: the document holds no threads; the last copy stays".into()]
+        }
+        Err(p) => return vec![format!("messages: {}", p.detail)],
+    };
+    let file = path(data, &cli.cfg.name);
+    let written = file
+        .parent()
+        .map_or(Ok(()), crate::paths::ensure_private_dir)
+        .and_then(|()| kept::write(&file, &doc));
+    match written {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!("messages: not kept: {e}")],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_keeps_its_name_time_and_last_message_and_no_id() {
+        let v = shape(
+            &json!({"schema": MESSAGES, "total": 3, "truncated": true, "threads": [
+                {"user_id": 900001, "name": "Commenter A", "date": "2026-12-10T12:00:00Z", "last_message": "Lovely work"},
+                {"user_id": 900002, "name": null, "date": null, "last_message": "Hi"}]}),
+            "2026-12-10T13:00:00Z",
+        );
+        assert_eq!(v["threads"][0]["name"], "Commenter A");
+        assert!(v["threads"][1]["name"].is_null());
+        assert_eq!(v["truncated"], true);
+        assert!(!v.to_string().contains("900001"), "no user id");
+    }
+}

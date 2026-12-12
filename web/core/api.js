@@ -8,6 +8,8 @@ export const SECRET = meta("portal-secret");
 export const WRITES = meta("portal-writes") === "on";
 /** True in the phone's read-only copy, whose own api.js (site/core/api.js) stands in for this one. */
 export const PHONE = false;
+/** The portal on the Mac always has the people it kept. */
+export const hasPeople = () => true;
 
 /** Where a design's art and a tune's sound are. */
 export const artUrl = (slug, variant = "art") => `/art/${encodeURIComponent(variant)}/${encodeURIComponent(slug)}`;

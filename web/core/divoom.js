@@ -1,13 +1,16 @@
 // The Divoom view's body, the same in every skin (each wraps it in its own
-// frame and styles the cp-dv-* classes): the account's level, points and
-// today's missions, and the gallery's running contest with Divoom's
-// announcements, as the hourly snapshot last read them. Reads
+// frame and styles the cp-dv-* classes): the comments waiting for an answer
+// and the message threads when the phone's copy carries them, the account's
+// level, points and today's missions, and the gallery's running contest with
+// Divoom's announcements, as the hourly snapshot last read them. Names and
+// messages are other people's words: text only. Reads
 // /api/account (on the phone, the copy), which runs no tool.
 
 import { h } from "./dom.js";
 import { api } from "./api.js";
 import { num, readAt } from "./ui.js";
-import { day, isNum } from "./format.js";
+import { day, isNum, when, ago, plural } from "./format.js";
+import { href } from "./router.js";
 
 const PLATFORM = "divoom";
 
@@ -103,6 +106,49 @@ function contest(c) {
   );
 }
 
+/** A time as the comment thread shows it: the moment, and its age on hover. */
+const at = (iso) => (iso ? h("time", { class: "cp-read", datetime: iso, title: ago(iso) }, when(iso)) : h("span", { class: "cp-read" }, "no time given"));
+
+function unanswered(list) {
+  if (!list) return null;
+  return card(
+    "Waiting for your answer",
+    null,
+    list.length
+      ? h(
+          "ul",
+          { class: "cp-dv-list" },
+          list.map((c) =>
+            h(
+              "li",
+              {},
+              h("div", { class: "cp-dv-line" }, h("bdi", { class: "cp-dv-who" }, c.author || "someone"), at(c.created_at)),
+              h("p", { class: "cp-dv-text", dir: "auto" }, c.text),
+              h("a", { class: "cp-small", href: href({ view: "post", platform: PLATFORM, id: c.post_id, comment: c.comment_id }) }, `On ${c.title || "a post"}`),
+            ),
+          ),
+        )
+      : h("p", { class: "cp-muted" }, "Every comment in the threads read has your answer."),
+  );
+}
+
+function messages(m) {
+  if (!m) return null;
+  const list = m.threads || [];
+  return card(
+    "Messages",
+    readAt(m.read_at),
+    list.length
+      ? h(
+          "ul",
+          { class: "cp-dv-list" },
+          list.map((t) => h("li", {}, h("div", { class: "cp-dv-line" }, h("bdi", { class: "cp-dv-who" }, t.name || "someone whose name was not read"), at(t.date)), h("p", { class: "cp-dv-text", dir: "auto" }, t.last_message))),
+        )
+      : h("p", { class: "cp-muted" }, "No message threads."),
+    h("p", { class: "cp-small cp-muted" }, "Each thread's last message, which may be yours or theirs: Divoom does not say.", m.truncated && isNum(m.total) ? ` The newest ${plural(list.length, "thread")} of ${m.total}.` : ""),
+  );
+}
+
 // Divoom dates an announcement by its day; read at noon local time, so a
 // time zone west of UTC does not show the day before.
 
@@ -115,7 +161,7 @@ export function divoomView(root) {
     .then((doc) => {
       if (gone) return;
       const a = doc?.platforms?.[PLATFORM] || {};
-      root.replaceChildren(h("div", { class: "cp-dv" }, level(a.rewards), missions(a.rewards), contest(a.contest)));
+      root.replaceChildren(h("div", { class: "cp-dv" }, unanswered(a.unanswered), messages(a.messages), level(a.rewards), missions(a.rewards), contest(a.contest)));
     })
     .catch((e) => {
       if (!gone) root.replaceChildren(h("p", { class: "cp-warn" }, String(e.message || e)));

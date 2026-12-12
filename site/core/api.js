@@ -22,6 +22,8 @@ export function use(d) {
 
 export const artUrl = (slug, variant = "art") => doc?.art?.[slug]?.[variant] || "";
 export const tuneUrl = () => "";
+/** Whether this copy carries other people's names and comments. */
+export const hasPeople = () => !!doc?.people;
 
 /** Nothing to forget: the one document is the page's only reading. */
 export function forget() {}
@@ -49,15 +51,32 @@ export const api = {
     given("This post's history", doc.history?.[`${platform}:${post}`]).then((h) => ({ platform, post, days: doc.history_days, ...h })),
   /** How many comments waited on each platform when the Mac last read them; null when it never has. */
   waiting: () => doc.inbox || null,
-  account: () => given("The account", doc.account && { platforms: doc.account }),
+  account: () =>
+    given(
+      "The account",
+      doc.account && {
+        platforms: Object.fromEntries(
+          Object.entries(doc.account).map(([p, v]) => [p, doc.people?.[p] ? { ...v, unanswered: doc.people[p].unanswered || [] } : v]),
+        ),
+      },
+    ),
 
   inboxRead: () => false,
   inbox: onTheMac,
   playlists: onTheMac,
   refreshPlaylists: onTheMac,
-  thread: onTheMac,
+  /** A post's thread as the Mac last read it, when the copy carries people (phone_people). */
+  thread: (platform, post) => (doc.people?.[platform] ? Promise.resolve({ platform, post, thread: doc.people[platform].threads?.[post] || null }) : onTheMac()),
   readThread: onTheMac,
-  people: onTheMac,
+  /** Who follows and comments, in the shape of the portal's /api/people, when the copy carries them. */
+  people: () =>
+    doc.people
+      ? Promise.resolve({
+          platforms: Object.entries(doc.people).map(([platform, v]) => ({ platform, followers: v.followers || undefined, following: v.following || undefined, comments: v.comments, people: v.people || [] })),
+          follow_backs: [],
+          watcher: false,
+        })
+      : onTheMac(),
   refreshPeople: onTheMac,
   snapshot: onTheMac,
   link: onTheMac,

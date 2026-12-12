@@ -16,6 +16,7 @@ mod followers;
 mod import;
 mod inbox;
 mod kept;
+mod messages;
 mod paths;
 mod people;
 mod phone;

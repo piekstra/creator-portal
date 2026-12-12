@@ -1,9 +1,10 @@
 //! Who comments, who follows, and each post's comment thread.
 //!
 //! A post's thread is read fresh with its platform tool's `comments list`,
-//! only when a person opens the post or asks; followers come from the one
-//! tool that lists them (`pixoo community followers` and `following`), and
-//! only when asked. What was read is kept, one file per platform in the data
+//! when a person opens the post or asks; followers come from the one tool
+//! that lists them (`pixoo community followers` and `following`), when
+//! asked. With `phone_people` the hourly snapshot reads both too
+//! (`snapshot_read`), and `phone` shapes them for the phone copy. What was read is kept, one file per platform in the data
 //! directory, so the people on a platform can be joined across its posts
 //! without calling a tool. Every list carries the time it was read, and one
 //! a tool cannot give is absent with the reason, never empty.
@@ -45,6 +46,11 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
     pub comments: Vec<Comment>,
+    /// The post's count of comments when the snapshot read this thread, so
+    /// the next one reads it again only when that count changed. None for a
+    /// thread read when a person asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
 }
 
 /// A list of followers, or of those followed, as last read.
@@ -235,7 +241,7 @@ pub fn read_thread(
 ) -> Result<Thread, Problem> {
     let _lock = lock(data, platform, LOCK_WAIT)?;
     let cli = open(cfg, platform)?;
-    let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays)?;
+    let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays, None)?;
     Ok(thread)
 }
 
@@ -246,6 +252,7 @@ fn fetch(
     platform: &str,
     post_id: &str,
     unusable: Unusable,
+    count: Option<u64>,
 ) -> Result<(Thread, Option<String>), Problem> {
     let mut draft = begin(data, platform, unusable)?;
     let got = cli.comments(post_id)?;
@@ -253,6 +260,7 @@ fn fetch(
         read_at: store::now(),
         more: got.more,
         comments: got.items,
+        count,
     };
     t.comments.iter_mut().for_each(mark_answered);
     draft.kept.threads.insert(post_id.to_string(), t.clone());
@@ -646,7 +654,7 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     let (mut read, mut in_a_row) = (0, 0);
     for p in &wanted {
         let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside));
+            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside, None));
         match got {
             Ok((_, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -678,21 +686,8 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     }
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
-        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
-            let mut draft = begin(data, &platform, Unusable::SetAside)?;
-            let (people, truncated) = cli.follows(which)?;
-            let n = people.len();
-            let list = FollowList {
-                read_at: store::now(),
-                truncated,
-                people,
-            };
-            match which {
-                Follow::Followers => draft.kept.followers = Some(list),
-                Follow::Following => draft.kept.following = Some(list),
-            }
-            Ok((n, save(data, &platform, draft)?))
-        });
+        let got = lock(data, &platform, LOCK_WAIT)
+            .and_then(|_lock| follow_once(cli, data, &platform, which));
         match got {
             Ok((n, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -709,5 +704,286 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
                 }
             }
         }
+    }
+}
+
+/// One follow list read and kept; the caller holds the platform's lock.
+fn follow_once(
+    cli: &Cli,
+    data: &Path,
+    platform: &str,
+    which: Follow,
+) -> Result<(usize, Option<String>), Problem> {
+    let mut draft = begin(data, platform, Unusable::SetAside)?;
+    let (people, truncated) = cli.follows(which)?;
+    let n = people.len();
+    let list = FollowList {
+        read_at: store::now(),
+        truncated,
+        people,
+    };
+    match which {
+        Follow::Followers => draft.kept.followers = Some(list),
+        Follow::Following => draft.kept.following = Some(list),
+    }
+    Ok((n, save(data, platform, draft)?))
+}
+
+// ---- the scheduled snapshot --------------------------------------------------------
+
+/// At most this many threads are read again in one snapshot, newest first.
+const THREADS_PER_SNAPSHOT: usize = 10;
+
+/// What the scheduled snapshot reads of a platform's people when the phone
+/// copy carries them (`phone_people`), under the platform lock its caller
+/// holds: both follow lists, and each post's thread whose count of comments
+/// is not the one it was read at. A post whose count is 0 and that has no
+/// thread kept is not read. Returns one warning per read that failed; a
+/// problem the next call would meet too (a sign-in, a timeout) ends it.
+pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path) -> Vec<String> {
+    let platform = cli.cfg.name.clone();
+    let mut warnings = Vec::new();
+    let failed = |warnings: &mut Vec<String>, what: &str, p: &Problem| {
+        warnings.push(format!("people {what}: {}", p.detail));
+        stops(p)
+    };
+    if Cli::lists_follows(&cli.cfg) {
+        for (which, what) in [
+            (Follow::Followers, "followers"),
+            (Follow::Following, "following"),
+        ] {
+            if let Err(p) = follow_once(cli, data, &platform, which) {
+                if failed(&mut warnings, what, &p) {
+                    return warnings;
+                }
+            }
+        }
+    }
+    let kept = match load(data, &platform) {
+        Ok(k) => k,
+        Err(e) => {
+            warnings.push(format!("people: {e}"));
+            return warnings;
+        }
+    };
+    let mut due: Vec<&pk_cli_social::Post> = posts
+        .iter()
+        .filter(|p| p.platform == platform)
+        .filter(|p| match (kept.threads.get(&p.id), p.counts.comments) {
+            (None, Some(0)) => false,
+            (None, _) => true,
+            (Some(t), now) => now.is_none() || t.count != now,
+        })
+        .collect();
+    due.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    let mut in_a_row = 0;
+    for p in due.into_iter().take(THREADS_PER_SNAPSHOT) {
+        match fetch(
+            cli,
+            data,
+            &platform,
+            &p.id,
+            Unusable::SetAside,
+            p.counts.comments,
+        ) {
+            Ok(_) => in_a_row = 0,
+            Err(problem) => {
+                in_a_row += 1;
+                if failed(&mut warnings, &format!("comments on {}", p.id), &problem)
+                    || in_a_row == FAILURES_IN_A_ROW
+                {
+                    break;
+                }
+            }
+        }
+    }
+    warnings
+}
+
+// ---- the phone's copy --------------------------------------------------------------
+
+/// One comment as the phone copy holds it: named fields only, no author id,
+/// no address, and the comment's id replaced by its place in the thread
+/// (`c1`, `c1.2` for a reply), so the page can still point at it.
+fn phone_comment(c: &Comment, at: &str) -> serde_json::Value {
+    let replies: Vec<_> = c
+        .replies
+        .iter()
+        .enumerate()
+        .map(|(i, r)| phone_comment(r, &format!("{at}.{}", i + 1)))
+        .collect();
+    serde_json::json!({
+        "comment_id": at,
+        "author": c.author,
+        "text": c.text,
+        "created_at": c.created_at,
+        "likes": c.likes,
+        "yours": c.yours,
+        "answered": c.answered,
+        "we_liked": c.we_liked,
+        "held_for_review": c.held_for_review,
+        "replies": replies,
+        "replies_cut": c.replies_cut,
+    })
+}
+
+/// A platform's people and threads for the phone copy, from what is kept:
+/// each person by name with whether they follow and are followed and their
+/// comments; each post's thread; and the comments still waiting for an
+/// answer, newest first. No id of anyone else, and no path.
+pub fn phone(posts: &[PostRow], data: &Path, platform: &str) -> serde_json::Value {
+    let Ok(mut k) = load(data, platform) else {
+        return serde_json::Value::Null;
+    };
+    let on = on_platform(posts, platform);
+    k.drop_gone(&on);
+    let comments = comments_read(&k, &on);
+    let all_read = comments.all();
+    let people: Vec<_> = join(&k, &on, all_read)
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "name": p.name,
+                "follows_you": p.follows_you,
+                "you_follow": p.you_follow,
+                "comments": p.comments,
+                "last_comment_at": p.last_comment_at,
+                "posts": p.posts,
+            })
+        })
+        .collect();
+    let list = |l: &Option<FollowList>| {
+        l.as_ref().map(|l| {
+            serde_json::json!({"read_at": l.read_at, "count": l.people.len(), "truncated": l.truncated})
+        })
+    };
+    let titles: BTreeMap<&str, Option<&String>> = on
+        .iter()
+        .map(|p| (p.id.as_str(), p.title.as_ref()))
+        .collect();
+    let mut threads = serde_json::Map::new();
+    let mut waiting = Vec::new();
+    for (post, t) in &k.threads {
+        let shown: Vec<_> = t
+            .comments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| phone_comment(c, &format!("c{}", i + 1)))
+            .collect();
+        for c in shown
+            .iter()
+            .flat_map(|c| std::iter::once(c).chain(c["replies"].as_array().into_iter().flatten()))
+        {
+            if c["yours"] == false && c["answered"] == false {
+                waiting.push(serde_json::json!({
+                    "post_id": post,
+                    "title": titles.get(post.as_str()).copied().flatten(),
+                    "comment_id": c["comment_id"],
+                    "author": c["author"],
+                    "text": c["text"],
+                    "created_at": c["created_at"],
+                    "read_at": t.read_at,
+                }));
+            }
+        }
+        threads.insert(
+            post.clone(),
+            serde_json::json!({"read_at": t.read_at, "more": t.more, "comments": shown}),
+        );
+    }
+    waiting.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    serde_json::json!({
+        "followers": list(&k.followers),
+        "following": list(&k.following),
+        "comments": comments,
+        "people": people,
+        "threads": threads,
+        "unanswered": waiting,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pk_cli_social::PostCounts;
+
+    #[test]
+    fn the_phone_copy_holds_names_and_words_but_no_one_s_id() {
+        let d = tempfile::tempdir().unwrap();
+        let people = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/kept/people-v1.json"
+        );
+        std::fs::create_dir_all(d.path().join("people")).unwrap();
+        std::fs::copy(people, d.path().join("people/divoom.json")).unwrap();
+        let mut waiting = Comment::new(
+            "divoom",
+            "900001",
+            "100000009",
+            "Commenter C",
+            "Is this for sale?",
+        );
+        waiting.author_id = Some("900073".into());
+        waiting.answered = Some(false);
+        waiting.url = Some("https://divoom.example/c/100000009".into());
+        let mut k = load(d.path(), "divoom").unwrap();
+        k.threads.get_mut("900001").unwrap().comments.push(waiting);
+        save(
+            d.path(),
+            "divoom",
+            Draft {
+                kept: k,
+                replaces: false,
+            },
+        )
+        .unwrap();
+        let post = PostRow {
+            platform: "divoom".into(),
+            id: "900001".into(),
+            url: None,
+            title: Some("Example Lake".into()),
+            caption: None,
+            kind: None,
+            visibility: None,
+            published_at: None,
+            scheduled_at: None,
+            design: None,
+            joined_by: None,
+            variant: None,
+            series: None,
+            suggested: None,
+            counts: PostCounts {
+                views: None,
+                likes: None,
+                comments: Some(4),
+                shares: None,
+                saves: None,
+            },
+            as_of: None,
+            last_seen: "2026-12-10T12:00:00Z".into(),
+        };
+        let v = phone(&[post], d.path(), "divoom");
+        let said = v.to_string();
+        assert!(said.contains("Commenter A") && said.contains("Lovely colours"));
+        for id in [
+            "900070",
+            "900071",
+            "900072",
+            "900073",
+            "100000001",
+            "100000009",
+            "divoom.example",
+        ] {
+            assert!(!said.contains(id), "{id} in {said}");
+        }
+        assert_eq!(v["unanswered"].as_array().unwrap().len(), 1);
+        assert_eq!(v["unanswered"][0]["author"], "Commenter C");
+        assert_eq!(v["unanswered"][0]["comment_id"], "c2");
+        assert_eq!(v["unanswered"][0]["title"], "Example Lake");
+        assert_eq!(
+            v["threads"]["900001"]["comments"][0]["replies"][1]["comment_id"],
+            "c1.2"
+        );
+        assert_eq!(v["followers"]["count"], 1);
     }
 }

@@ -4,7 +4,7 @@
 // platform's tool, so it waits for a button. Names are other people's words.
 
 import { h, icon, ICONS } from "./dom.js";
-import { api } from "./api.js";
+import { api, PHONE } from "./api.js";
 import { href } from "./router.js";
 import { PLATFORMS, DASH, pname, count, when, ago, plural } from "./format.js";
 import { dialog, num, readAt, platformTag, toast } from "./ui.js";
@@ -218,15 +218,15 @@ export function peopleView(root, m) {
         h(
           "div",
           { class: "cp-row" },
-          ask(pl.platform, "comments", "Read every post's comments", `This runs ${name}'s tool once for each post that has comments, newest first: about ${plural(toRead, "post")}, a few seconds each.`, `Reading the comments on ${name}'s posts…`),
-          pl.no_lists ? null : ask(pl.platform, "followers", "Read the followers", `This runs ${name}'s tool to list who follows you and who you follow.`, `Reading ${name}'s followers…`),
+          PHONE ? null : ask(pl.platform, "comments", "Read every post's comments", `This runs ${name}'s tool once for each post that has comments, newest first: about ${plural(toRead, "post")}, a few seconds each.`, `Reading the comments on ${name}'s posts…`),
+          pl.no_lists || PHONE ? null : ask(pl.platform, "followers", "Read the followers", `This runs ${name}'s tool to list who follows you and who you follow.`, `Reading ${name}'s followers…`),
         ),
       ),
       facts(pl),
       c.posts && c.unread ? h("p", { class: "cp-small cp-muted" }, `${plural(c.unread, "post")} with comments not read yet, so some commenters may be missing.`) : null,
       c.posts && c.none ? h("p", { class: "cp-small cp-muted" }, `${plural(c.none, "post")} had no comments, `, readAt(c.none_as_of, { verb: "counted", ages: false }), ".") : null,
       c.cut ? h("p", { class: "cp-small cp-muted" }, `${plural(c.cut, "post")} gave only some of ${c.cut === 1 ? "its" : "their"} comments.`) : null,
-      pl.people.length ? peopleTable(pl, tables) : h("p", { class: "cp-muted" }, "Nobody to show until one of these is read. Opening a post reads that post's comments too."),
+      pl.people.length ? peopleTable(pl, tables) : h("p", { class: "cp-muted" }, PHONE ? "Nobody to show: the Mac has not read anyone on this platform yet." : "Nobody to show until one of these is read. Opening a post reads that post's comments too."),
     );
   }
 

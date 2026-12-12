@@ -25,6 +25,7 @@ why it is built this way; read it first.
 | `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
 | `src/people.rs` | One post's comments and one platform's follower lists, read when asked and kept; everyone joined across them |
 | `src/account.rs` | The account's own standing (`pixoo community rewards` and `contest`), read by the snapshot under the platform's lock and kept, named fields only |
+| `src/messages.rs` | The direct-message threads (`pixoo community messages`), read by the snapshot only with `phone_messages`, kept without user ids |
 | `src/kept.rs` | Copies kept as JSON files in the data directory: tagged with a schema, replaced whole |
 | `src/phone.rs`, `src/thumb.rs` | The phone's copy: one document from the store and files, and the art in it at 64 by 64 |
 | `src/publish.rs` | Uploading that copy to the owner's Drive (pk-cli-drive) |
@@ -55,9 +56,13 @@ why it is built this way; read it first.
   screen, through `alert::allowed`, `alert::send_and_allow` and
   `alert::call` (`alert.rs`, `followers.rs`). Keep it that way. Do not add
   a retry loop around a tool call.
-- **The phone copy is the owner's own numbers.** It holds no comment, no
-  name or id of anyone else, and nothing about this computer (a path, an
-  error's words). Making it calls no platform tool. No data goes in this
+- **The phone copy is the owner's own numbers**, unless the owner turns on
+  `phone_people` or `phone_messages`. Then it also holds, for Divoom, other
+  people's names and words (followers, comment threads, message threads'
+  last messages), built in `people::phone` and `messages.rs` from named
+  fields only. Either way it holds no id of anyone else (comment ids are
+  replaced by their place in the thread) and nothing about this computer
+  (a path, an error's words). Making it calls no platform tool. No data goes in this
   repository or in what Pages publishes, and the page runs no script but
   its own.
 - **Replies are sent once.** A preview re-reads the thread and runs the

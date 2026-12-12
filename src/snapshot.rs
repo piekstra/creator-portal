@@ -417,6 +417,13 @@ fn one(
             let mut warnings = warnings;
             if Cli::lists_follows(p) {
                 warnings.extend(crate::account::read(&cli, &data));
+                // What the phone copy carries only when the owner said so.
+                if cfg.phone_people {
+                    warnings.extend(crate::people::snapshot_read(&cli, &posts, &data));
+                }
+                if cfg.phone_messages {
+                    warnings.extend(crate::messages::read(&cli, &data));
+                }
             }
             if !opts.scheduled {
                 store.accept_binary(&p.name, &path_text, hash.as_deref())?;
@@ -751,6 +758,93 @@ esac"#,
             .warnings
             .iter()
             .any(|w| w.starts_with("account: ")));
+    }
+
+    #[test]
+    fn with_the_phone_s_people_on_the_snapshot_reads_follows_messages_and_only_changed_threads() {
+        let d = tempfile::tempdir().unwrap();
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/people");
+        let calls = d.path().join("calls");
+        let pixoo = fake_cli(
+            d.path(),
+            "pixoo",
+            &format!(
+                r#"echo "$*" >> {calls}
+case "$*" in
+  "info --json") echo '{{"schema":"cli-info/v1","name":"pixoo","version":"1.0.0","profiles":["social/v1"]}}' ;;
+  "community accounts list --json") echo '{{"schema":"account-list/v1","items":[]}}' ;;
+  "community posts list --json --limit"*) echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"900001","views":7,"likes":1,"comments":2,"shares":null,"saves":null}},{{"platform":"divoom","id":"900002","views":3,"likes":0,"comments":0,"shares":null,"saves":null}}]}}' ;;
+  "community rewards --json") echo '{{"schema":"pixoo-community-rewards/v1","level":4,"missions":[]}}' ;;
+  "community contest --json") echo '{{"schema":"pixoo-community-contest/v1","key":null,"announcements":[]}}' ;;
+  "community messages --json") echo '{{"schema":"pixoo-community-messages/v1","total":1,"truncated":false,"threads":[{{"user_id":900071,"name":"Commenter A","date":"2026-12-10T12:00:00Z","last_message":"Hello there"}}]}}' ;;
+  "community followers --json") cat {fx}/followers.json ;;
+  "community following --json") cat {fx}/following.json ;;
+  "community comments list --json -- 900001") cat {fx}/thread-900001.json ;;
+  *) exit 2 ;;
+esac"#,
+                calls = calls.display(),
+                fx = fixtures
+            ),
+        );
+        let cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &pixoo)
+            }]),
+            phone_people: true,
+            phone_messages: true,
+            ..Config::default()
+        };
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let opts = Options {
+            scheduled: false,
+            again: true,
+            only: vec![],
+        };
+        let r = run(&cfg, &mut store, &opts).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert!(
+            r.platforms[0].warnings.is_empty(),
+            "{:?}",
+            r.platforms[0].warnings
+        );
+        let said = std::fs::read_to_string(&calls).unwrap();
+        for call in [
+            "community followers",
+            "community following",
+            "community messages",
+            "-- 900001",
+        ] {
+            assert!(said.contains(call), "{call}: {said}");
+        }
+        assert!(
+            !said.contains("-- 900002"),
+            "a post with no comments and no thread is not read"
+        );
+        assert!(!said.contains("community inbox"));
+        let kept = crate::messages::kept(&data, "divoom").unwrap().unwrap();
+        assert_eq!(kept["threads"][0]["last_message"], "Hello there");
+        assert!(!kept.to_string().contains("900071"), "no user id");
+
+        // The same count again: the thread is not read again.
+        std::fs::remove_file(&calls).unwrap();
+        run(&cfg, &mut store, &opts).unwrap();
+        let said = std::fs::read_to_string(&calls).unwrap();
+        assert!(!said.contains("comments list"), "{said}");
+
+        // Off (the default): none of it is read.
+        std::fs::remove_file(&calls).unwrap();
+        let off = Config {
+            phone_people: false,
+            phone_messages: false,
+            ..cfg
+        };
+        run(&off, &mut store, &opts).unwrap();
+        let said = std::fs::read_to_string(&calls).unwrap();
+        for call in ["followers", "following", "messages", "comments list"] {
+            assert!(!said.contains(call), "{call}: {said}");
+        }
     }
 
     #[test]

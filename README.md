@@ -115,6 +115,10 @@ SQLite database it fills once an hour, and nothing else:
   use, such as a newer portal's, is set aside as
   `account/divoom.set-aside-<time>.json` and not written over. It is read only when the portal reads
   Divoom itself, not in an hour the watcher's log stands in.
+- With `phone_people` on, the same snapshot also reads Divoom's two follow
+  lists and the threads of the posts whose count of comments changed since
+  their thread was read, newest first, at most 10 a run. With
+  `phone_messages` on, it reads the message threads. Off, it reads neither.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
@@ -311,10 +315,11 @@ and no others.
 
 | On the phone | On your computer only |
 |---|---|
-| Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers |
+| Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers, unless `phone_people` is on |
 | Each post's last seven days by the hour | Its history before that |
 | How many comments waited on each platform when the Inbox was last read, and when that was | The Inbox itself |
 | Divoom: your level, points, experience and today's missions, and the gallery's running contest with Divoom's announcements | |
+| With `phone_people`: Divoom's People view, each post's comment thread, and the comments waiting for your answer; with `phone_messages`: the message threads | Ids of the people in them |
 | Each design's art at 64 by 64 pixels, when its file is a GIF | Playlists and tunes |
 | | Refresh, links and replies |
 
@@ -474,6 +479,8 @@ Settings live in `~/.config/creator-portal/config.json`
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
+| `phone_people` | `on` puts Divoom's people in the phone copy: followers and those you follow by name, who follows back, every kept comment thread, and the comments waiting for your answer, with no one's id. The hourly snapshot then also reads both follow lists, and each post's thread whose count of comments changed (at most 10 a run). Default off |
+| `phone_messages` | `on` puts your Divoom message threads in the phone copy (each one's name, time and last message), read by the hourly snapshot. Default off |
 | `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
 | `alert_blocks` | `on` to also give that tool the alert as Slack Block Kit cards on its standard input, for `slck … --blocks-stdin` (default `off`) |
 | `followers_command` | The tool the daily followers card goes through, set like `alert_command` (see [Followers card](#followers-card)) |

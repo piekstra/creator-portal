@@ -5,7 +5,7 @@
 // it waits for the button. Names and comments are other people's words.
 
 import { h, icon, ICONS } from "./dom.js";
-import { api, PHONE, WRITES } from "./api.js";
+import { api, PHONE, WRITES, hasPeople } from "./api.js";
 import { pname, ago, when, isNum, count, plural, paceOf } from "./format.js";
 import { num, readAt, replyComposer } from "./ui.js";
 
@@ -66,12 +66,12 @@ function commentItem(p, c, focus) {
  * and mark, when the address names it.
  */
 export function threadSection(m, p, { comment = null } = {}) {
-  if (PHONE) return h("section", { class: "cp-thread", "aria-label": "Comments" }, h("h3", {}, "Comments"), h("p", { class: "cp-muted" }, "They stay on your Mac: open this post in the portal there to read them."));
+  if (PHONE && !hasPeople()) return h("section", { class: "cp-thread", "aria-label": "Comments" }, h("h3", {}, "Comments"), h("p", { class: "cp-muted" }, "They stay on your Mac: open this post in the portal there to read them."));
   const key = `${p.platform}:${p.id}`;
   const said = h("p", { class: "cp-small cp-muted", role: "status" });
   const again = h("button", { type: "button", class: "cp-refresh" }, icon(ICONS.refresh), h("span", {}, "Read the comments"));
   const body = h("div", { class: "cp-thread-body" });
-  const el = h("section", { class: "cp-thread", "aria-label": "Comments" }, h("div", { class: "cp-thread-head" }, h("div", {}, h("h3", {}, "Comments"), said), again), body);
+  const el = h("section", { class: "cp-thread", "aria-label": "Comments" }, h("div", { class: "cp-thread-head" }, h("div", {}, h("h3", {}, "Comments"), said), PHONE ? null : again), body);
   let busy = false;
   let shown = null;
   let placed = false;
@@ -124,7 +124,7 @@ export function threadSection(m, p, { comment = null } = {}) {
   (async () => {
     said.textContent = "…";
     const state = m.stateOf(p.platform).state;
-    const byItself = readsByItself(state, p, comment) && !(Date.now() - (lastRead.get(key) || 0) < RECENT_MS);
+    const byItself = !PHONE && readsByItself(state, p, comment) && !(Date.now() - (lastRead.get(key) || 0) < RECENT_MS);
     busy = byItself; // so a missing comment is not called missing before the fresh read
     let kept = null;
     let problem = null;
@@ -143,6 +143,7 @@ export function threadSection(m, p, { comment = null } = {}) {
     if (problem) body.prepend(h("p", { class: "cp-warn cp-small" }, problem));
     if (byItself) read();
     else if (!kept && p.counts?.comments === 0) said.replaceChildren("None, ", readAt(p.as_of, { every: paceOf(p.platform) }), ".");
+    else if (!kept && PHONE) said.replaceChildren("Not read yet: the Mac reads a post's comments once its count changes.");
     else if (!kept) said.replaceChildren(`Not read yet. Reading runs ${pname(p.platform)}'s tool, whose sign-in may ask for your password.`);
   })();
   return el;
@@ -150,6 +151,6 @@ export function threadSection(m, p, { comment = null } = {}) {
 
 /** A link to one comment's place in its post's thread, or null when no stored post has that id. */
 export function threadLink(m, href, platform, post, comment, label = "Open the thread") {
-  if (PHONE || !platform || !post || !m.post(platform, post)) return null;
+  if ((PHONE && !hasPeople()) || !platform || !post || !m.post(platform, post)) return null;
   return h("a", { class: "cp-thread-link", href: href({ view: "post", platform, id: post, comment }) }, label);
 }
