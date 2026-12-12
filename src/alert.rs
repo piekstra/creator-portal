@@ -150,6 +150,7 @@ fn label(state: &str) -> &str {
         "failed" => "Failed",
         "profile" => "Profile to set",
         "account" => "Profile is another account",
+        "never" => "No snapshot yet",
         other => other,
     }
 }

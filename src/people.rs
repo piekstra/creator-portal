@@ -22,7 +22,7 @@ use crate::extra::Pace;
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
-use crate::profile;
+use crate::profile::{self, Watch};
 use crate::runner::{self, FileLock, PlatformLock};
 use crate::store;
 use crate::views::PostRow;
@@ -665,13 +665,20 @@ pub fn refresh(
         }
     };
     match what {
-        What::Comments => read_every_thread(&cli, posts, data, &mut r),
+        What::Comments => read_every_thread(&cli, posts, data, Watch::new(&cli), &mut r),
         What::Followers => read_follows(&cli, data, &mut r),
     }
     r
 }
 
-fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshed) {
+/// `account`: the check made as the read began, so it can be made again.
+pub(crate) fn read_every_thread(
+    cli: &Cli,
+    posts: &[PostRow],
+    data: &Path,
+    mut account: Watch,
+    r: &mut Refreshed,
+) {
     let platform = r.platform.clone();
     let mut wanted: Vec<&PostRow> = posts
         .iter()
@@ -680,7 +687,6 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     // Newest first, so a read that stops part-way has the posts people are on now.
     wanted.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     let (mut read, mut in_a_row) = (0, 0);
-    let mut account = profile::Watch::new(cli);
     for p in &wanted {
         let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
             account.check(data)?;

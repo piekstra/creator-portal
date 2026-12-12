@@ -7,10 +7,11 @@
 //! `auth key --no-dialog --json` (with the platform's profile), which reads
 //! the tool's key with the keychain's dialogs turned off: a key read with
 //! grant `always` means the build reads without asking, and the run accepts
-//! it. Otherwise (a key that
-//! would need a dialog, or a tool with no such command) it holds the
-//! platform, as it does when a call ran out of time (most likely waiting on
-//! a dialog). A run at the screen (`snapshot`, the portal's refresh button)
+//! it. Otherwise (a key that would need a dialog, or a tool with no such
+//! command) it holds the platform, as it does when a call ran out of time
+//! (most likely waiting on a dialog). A tool that refuses the profile there
+//! is not held: the state is `profile`, and the next run that is due asks
+//! again. A run at the screen (`snapshot`, the portal's refresh button)
 //! accepts the binary it finds and lifts the hold once the platform answers.
 //!
 //! A scheduled run that stops reading a platform, or reads one again,
@@ -1956,6 +1957,82 @@ printf '%s\n=====\n' "$last" >> "$0.sent""#,
         cfg.set("profile.divoom", "work").unwrap();
         let r = run(&cfg, &mut store, &opts(false)).unwrap();
         assert_eq!(r.platforms[0].state, "ok");
+    }
+
+    /// `work` is signed in to another account while a person's refresh of the
+    /// people is under way: what was not read yet stays as it was kept.
+    #[test]
+    fn an_account_that_changes_partway_through_a_refresh_stops_it() {
+        let d = tempfile::tempdir().unwrap();
+        let tool = profiled(d.path());
+        let account = |n: u32| {
+            format!(
+                r#"next() {{ [ ! -f "$0.after-$1" ] || mv "$0.after-$1" "$0"; }}
+case "$1 $2" in
+  "community accounts") echo '{{"schema":"account-list/v1","items":[{{"platform":"divoom","id":"dummy{n}","name":"Example Studio","followers":1,"following":null,"posts":2}}]}}' ;;
+  "community posts") echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"90000{n}","views":7,"likes":1,"comments":1,"shares":null,"saves":null}},{{"platform":"divoom","id":"91000{n}","views":7,"likes":1,"comments":1,"shares":null,"saves":null}}]}}' ;;
+  "community followers") echo '{{"schema":"pixoo-community-followers/v1","followers":[{{"user_id":90007{n},"name":"Follower {n}","followed_back":true}}],"truncated":false}}'; next followers ;;
+  "community following") echo '{{"schema":"pixoo-community-following/v1","following":[{{"user_id":90007{n},"name":"Follower {n}","follows_back":true}}],"truncated":false}}' ;;
+  "community comments") echo '{{"schema":"comment-list/v1","items":[]}}'; next comments ;;
+  *) exit 5 ;;
+esac"#
+            )
+        };
+        let work = d.path().join("tool-work");
+        std::fs::write(&work, account(1)).unwrap();
+        let mut cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &tool)
+            }]),
+            ..Config::default()
+        };
+        cfg.set("profile.divoom", "work").unwrap();
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok", "{:?}", r.platforms[0]);
+        let records = crate::views::records(&cfg, &store).unwrap();
+        let posts = crate::views::posts(&store, &records).unwrap();
+        let kept = || -> Value {
+            let file = data.join("people").join("divoom.json");
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+        };
+        let asked = |what: &str| calls(d.path()).iter().filter(|c| c.contains(what)).count();
+        let people = |what| crate::people::refresh(&cfg, &posts, &data, "divoom", what);
+        use crate::people::What;
+        for what in [What::Followers, What::Comments] {
+            let r = people(what);
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+        }
+        let before = kept();
+        assert_eq!(before["threads"].as_object().unwrap().len(), 2);
+        calls(d.path());
+
+        // After the followers: the list of those followed is not asked for.
+        std::fs::write(d.path().join("tool-work.after-followers"), account(2)).unwrap();
+        let r = people(What::Followers);
+        assert_eq!((r.followers, r.following), (Some(1), None));
+        assert!(r.problems[0].contains("neither the account"), "{r:?}");
+        assert_eq!(asked("community following"), 0);
+        assert_eq!(kept()["following"], before["following"]);
+
+        // After the first thread: the second is not asked for.
+        std::fs::write(&work, account(1)).unwrap();
+        std::fs::write(d.path().join("tool-work.after-comments"), account(2)).unwrap();
+        let cli = Cli::probe(&cfg.platform("divoom").unwrap()).unwrap();
+        let mut r = crate::people::Refreshed {
+            platform: "divoom".into(),
+            ..Default::default()
+        };
+        let watch = profile::Watch::every_call(&cli);
+        crate::people::read_every_thread(&cli, &posts, &data, watch, &mut r);
+        assert_eq!(r.posts, Some((1, 2)));
+        assert!(r.problems[0].contains("neither the account"), "{r:?}");
+        assert_eq!(asked("community comments list"), 1);
+        let (now, was) = (kept(), &before);
+        let same = |id: &str| now["threads"][id] == was["threads"][id];
+        assert!(same("900001") || same("910001"), "one is as it was");
     }
 
     #[test]

@@ -1258,7 +1258,7 @@ fn exit_after_document() -> ! {
 fn refusal(r: inbox::Refusal) -> CliError {
     let msg = format!("{}: {}", r.state, r.detail);
     match r.state.as_str() {
-        "invalid" | "profile" | "account" => CliError::Usage(msg),
+        "invalid" | "profile" | "account" | "never" => CliError::Usage(msg),
         "signin" => CliError::Auth(msg),
         "gone" => CliError::NotFound(msg),
         "blocked" | "unavailable" | "failed" | "timeout" => CliError::Upstream(msg),
@@ -1473,4 +1473,24 @@ fn ledger_cmd(cli: &Cli, cmd: &LedgerCmd) -> Result<(), CliError> {
         },
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_owner_sets_or_runs_first_is_a_usage_exit() {
+        let code = |state: &str| {
+            refusal(inbox::Refusal {
+                state: state.into(),
+                detail: "x".into(),
+            })
+            .exit_code()
+        };
+        for state in ["invalid", "profile", "account", "never"] {
+            assert_eq!(code(state), 2, "{state}");
+        }
+        assert_eq!(code("unavailable"), 5);
+    }
 }

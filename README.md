@@ -111,14 +111,13 @@ working. `creator-portal status` shows each platform's profile.
   portal compares the account's id, or else its posts, with what is stored.
   It asks the tool each time, before it keeps anything read and before every
   reply, since a name can be signed in to another account later. A run of
-  many calls asks again every minute.
+  many calls asks again every minute, before its next call.
   When neither is there it shows "Profile is another account", and keeps and
   sends nothing: no count, follower list or comment of one account is taken for
   the other's, and no reply goes out as it. The first snapshot of a
   platform with nothing stored takes any account; until then its inbox,
-  people, playlists and replies wait for it. Setting a profile for the account read until now
-  changes nothing that is stored. Clearing the setting also ends the
-  comparison.
+  people, playlists and replies give the command that makes it. Setting a profile for the account read until now changes
+  nothing that is stored. Clearing the setting also ends the comparison.
 - **Another account** needs a portal of its own: a data directory and a
   settings file named by `CREATOR_PORTAL_DATA` and `CREATOR_PORTAL_CONFIG`.
   The hourly jobs use the default data directory only.
@@ -182,7 +181,9 @@ SQLite database it fills once an hour, and nothing else:
     least number of requests they came to; `creator-portal status` prints
     the last 24 hours. A run makes 5 requests; `phone_people` adds
     3 and one for each changed thread (at most 10), and `phone_messages`
-    adds one or more (at most 11).
+    adds one or more (at most 11). With a profile set, a run whose reads go
+    on for a minute or more also asks whose account it is, about once a
+    minute, and counts that too.
   The posts are read every hour either way.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
@@ -618,7 +619,7 @@ Every command takes `--json` and prints one document tagged
 | Code | Meaning |
 |---|---|
 | 0 | ok |
-| 2 | usage, or a platform's profile that is to be set or is another account's |
+| 2 | usage, or a platform's profile that is to be set, is another account's, or has no snapshot to be compared with yet |
 | 3 | sign-in to renew |
 | 4 | not found |
 | 5 | upstream (a platform that has blocked the app among them), or a reply whose fate is unknown |

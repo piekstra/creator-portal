@@ -60,7 +60,8 @@ pub struct Problem {
     /// `blocked` (the platform has blocked the app), `signin`, `missing`,
     /// `unavailable`, `busy`, `timeout`, `failed`, `profile` (the tool
     /// wants another `--profile`), `account` (the profile is not known to be
-    /// the account stored).
+    /// the account stored), `never` (no snapshot is stored yet to tell whose
+    /// account the profile is).
     pub state: &'static str,
     pub detail: String,
     /// The platform itself failed the call, or did not answer in time, as

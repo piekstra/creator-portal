@@ -295,7 +295,7 @@ pub struct Sent {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Refusal {
     /// `invalid`, `busy`, `answered`, `ours`, `gone`, `unavailable`,
-    /// `blocked`, `signin`, `profile`, `account`, `failed`.
+    /// `blocked`, `signin`, `profile`, `account`, `never`, `failed`.
     pub state: String,
     pub detail: String,
 }
@@ -775,7 +775,7 @@ esac"#,
         // Nothing stored to compare with: not taken on trust.
         let empty = Store::open(&d.path().join("empty")).unwrap();
         let p = send(&cfg, &empty, &action()).unwrap_err();
-        assert_eq!(p.state, "unavailable");
+        assert_eq!(p.state, "never");
         assert!(p.detail.contains("snapshot --platform youtube --again"));
         assert_eq!(sends(&cli), 1);
     }

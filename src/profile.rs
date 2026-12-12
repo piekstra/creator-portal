@@ -104,11 +104,16 @@ pub fn check(cli: &Cli, data: &Path) -> Result<(), Problem> {
     let known = store.account_ids(&cfg.name).map_err(local)?;
     if known.is_empty() && store.post_ids(&cfg.name).map_err(local)?.is_empty() {
         let platform = &cfg.name;
+        // A snapshot leaves a disabled platform out.
+        let first = match cfg.disabled {
+            true => format!("{platform} is disabled: take `disabled` out of its entry under `platforms` in the settings file (`creator-portal config path`), then "),
+            false => String::new(),
+        };
         return Err(Problem::new(
-            "unavailable",
+            "never",
             format!(
-                "nothing is stored for {platform} yet to tell whose account the profile `{profile}` is: \
-                 run `creator-portal snapshot --platform {platform} --again` first"
+                "nothing is stored for {platform} yet to tell whose account the profile `{profile}` is. \
+                 {first}run `creator-portal snapshot --platform {platform} --again`"
             ),
         ));
     }
@@ -224,6 +229,29 @@ mod tests {
             same_account(&cfg(None), &store, &[account("dummyB")], &[]),
             Ok(())
         );
+    }
+
+    #[test]
+    fn with_nothing_stored_it_says_the_snapshot_to_run_first() {
+        let d = tempfile::tempdir().unwrap();
+        let said = |disabled: bool| {
+            let cli = Cli {
+                cfg: PlatformCfg {
+                    disabled,
+                    ..cfg(Some("work"))
+                },
+                path: "not-run".into(),
+                version: None,
+                mode: crate::platforms::Mode::Social,
+            };
+            let p = check(&cli, d.path()).unwrap_err();
+            assert_eq!(p.state, "never");
+            let run = "run `creator-portal snapshot --platform youtube --again`";
+            assert!(p.detail.ends_with(run), "{}", p.detail);
+            p.detail
+        };
+        assert!(!said(false).contains("disabled"));
+        assert!(said(true).contains("take `disabled` out of its entry"));
     }
 
     #[test]
