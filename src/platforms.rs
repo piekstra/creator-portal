@@ -598,6 +598,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failure_at_the_platform_or_no_answer_is_a_refusal() {
+        let failed = |code| Outcome::Failed {
+            code,
+            message: "said".into(),
+            remedy: None,
+        };
+        for (o, refusal) in [
+            (failed(5), true),
+            (Outcome::TimedOut(READ_TIMEOUT), true),
+            (failed(1), false),
+            (failed(2), false),
+            (failed(3), false),
+            (failed(4), false),
+            (Outcome::BadOutput("said".into()), false),
+            (Outcome::Missing("pixoo".into()), false),
+        ] {
+            let p = Problem::from_outcome("pixoo", &o);
+            assert_eq!(p.refusal, refusal, "{}", p.detail);
+        }
+    }
+
+    #[test]
     fn pixoo_posts_read_as_profile_posts() {
         let (posts, accounts, warnings) =
             pixoo_posts(&fixture("pixoo-community-posts.json"), "divoom").unwrap();

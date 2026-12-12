@@ -61,6 +61,8 @@ struct Failed {
     count: Option<u64>,
     /// Snapshots in a row that failed at that count.
     times: u32,
+    /// When the last of them was.
+    at: String,
 }
 
 /// A list of followers, or of those followed, as last read.
@@ -758,6 +760,8 @@ fn follow_once(
 const THREADS_PER_SNAPSHOT: usize = 10;
 /// Snapshots in a row that try a thread which cannot be read.
 const THREAD_TRIES: u32 = 2;
+/// How long a thread that failed that often is left before another try.
+const THREAD_REST: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
 /// What the scheduled snapshot reads of a platform's people when the phone
 /// copy carries them (`phone_people`), after the platform's posts are
@@ -795,39 +799,50 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path, pace
     for p in due_threads(&kept, posts, &platform) {
         let what = format!("people comments on {}", p.id);
         let count = p.counts.comments;
+        let mut times = 0;
         let got = pace.ask(&what, 1, || {
             fetch(cli, data, &platform, &p.id, Unusable::SetAside, count).inspect_err(|e| {
                 // Not a sign-in, which says nothing about this post.
                 if matches!(e.state, "failed" | "unavailable" | "timeout") {
-                    note_failed(data, &platform, &p.id, count);
+                    times = note_failed(data, &platform, &p.id, count);
                 }
             })
         });
         if let Some((_, at)) = got {
             aside(pace, at);
         }
+        if times >= THREAD_TRIES {
+            pace.warnings.push(format!(
+                "{what}: not read {times} times in a row, so it is left for a day and its kept copy may miss new comments; open the post's comments to read it now"
+            ));
+        }
     }
 }
 
 /// Remember that a thread could not be read, so it does not hold up the
-/// others. Best effort: what cannot be kept is tried again.
-fn note_failed(data: &Path, platform: &str, post_id: &str, count: Option<u64>) {
+/// others, and answer how often in a row. Best effort: what cannot be kept
+/// is tried again.
+fn note_failed(data: &Path, platform: &str, post_id: &str, count: Option<u64>) -> u32 {
     let Ok(mut draft) = begin(data, platform, Unusable::Stays) else {
-        return;
+        return 0;
     };
     let was = draft.kept.failed.get(post_id);
     let times = was.filter(|f| f.count == count).map_or(0, |f| f.times) + 1;
-    draft
-        .kept
-        .failed
-        .insert(post_id.to_string(), Failed { count, times });
-    let _ = save(data, platform, draft);
+    draft.kept.failed.insert(
+        post_id.to_string(),
+        Failed {
+            count,
+            times,
+            at: store::now(),
+        },
+    );
+    save(data, platform, draft).map_or(0, |_| times)
 }
 
 /// The posts whose thread the snapshot reads now, newest first. One that
 /// failed last time goes after the others, and one that failed
-/// `THREAD_TRIES` times is left until its count changes or a person reads
-/// it, since the fault is most likely that post's own.
+/// `THREAD_TRIES` times is left for a day, unless its count changes or a
+/// person reads it, since the fault is most likely that post's own.
 fn due_threads<'a>(
     kept: &Kept,
     posts: &'a [pk_cli_social::Post],
@@ -837,6 +852,13 @@ fn due_threads<'a>(
         Some(f) if f.count == p.counts.comments => f.times,
         _ => 0,
     };
+    let resting = |p: &pk_cli_social::Post| {
+        failed(p) >= THREAD_TRIES
+            && kept.failed[&p.id]
+                .at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|at| jiff::Timestamp::now().duration_since(at) < THREAD_REST)
+    };
     let mut due: Vec<&pk_cli_social::Post> = posts
         .iter()
         .filter(|p| p.platform == platform)
@@ -845,7 +867,7 @@ fn due_threads<'a>(
             (None, _) => true,
             (Some(t), now) => now.is_none() || t.count != now,
         })
-        .filter(|p| failed(p) < THREAD_TRIES)
+        .filter(|p| !resting(p))
         .collect();
     due.sort_by(|a, b| {
         let newest = b.published_at.cmp(&a.published_at);
@@ -1060,6 +1082,25 @@ mod tests {
         let k = load(d.path(), "divoom").unwrap();
         let more = [post("900002", Some(2), 2)];
         assert_eq!(due_threads(&k, &more, "divoom").len(), 1);
+        let mut k = k;
+        k.failed.get_mut("900002").unwrap().at = "2026-01-01T00:00:00Z".into();
+        let ids: Vec<_> = due_threads(&k, &posts, "divoom")
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids, ["900001", "900002"], "tried again after a day, last");
+
+        // The snapshot says which thread it leaves.
+        let cli = fake(d.path(), "  *comments*) echo '{\"error\":{\"code\":\"other\",\"message\":\"unreadable\"}}'; exit 1 ;;\n  \"community follow\"*) exit 1 ;;");
+        let crate::extra::Turn::Now(mut pace) =
+            Pace::begin(d.path(), "divoom", "2026-12-12T00:00:00Z", false)
+        else {
+            panic!("the first run's turn");
+        };
+        snapshot_read(&cli, &more, d.path(), &mut pace);
+        snapshot_read(&cli, &more, d.path(), &mut pace);
+        let w = pace.finish().0;
+        assert!(w.iter().any(|w| w.contains("left for a day")), "{w:?}");
     }
 
     #[test]

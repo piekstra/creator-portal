@@ -133,7 +133,8 @@ SQLite database it fills once an hour, and nothing else:
     halves again after each run with no refusal. A wait also holds for
     Refresh and for `snapshot --again`;
   - a thread that could not be read goes after the others, and after two
-    failures is left until its count changes or you read it yourself;
+    failures is left for a day, with a warning on the run, unless its count
+    changes or you read it yourself;
   - the alert command is told once, as `divoom extra reads`, and once more
     when they work again;
   - `extra/divoom.json` keeps two weeks of hours with the calls made and the
