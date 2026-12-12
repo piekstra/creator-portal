@@ -1,9 +1,10 @@
 //! Who comments, who follows, and each post's comment thread.
 //!
 //! A post's thread is read fresh with its platform tool's `comments list`,
-//! only when a person opens the post or asks; followers come from the one
-//! tool that lists them (`pixoo community followers` and `following`), and
-//! only when asked. What was read is kept, one file per platform in the data
+//! when a person opens the post or asks; followers come from the one tool
+//! that lists them (`pixoo community followers` and `following`), when
+//! asked. With `phone_people` the hourly snapshot reads both too
+//! (`snapshot_read`), and `phone` shapes them for the phone copy. What was read is kept, one file per platform in the data
 //! directory, so the people on a platform can be joined across its posts
 //! without calling a tool. Every list carries the time it was read, and one
 //! a tool cannot give is absent with the reason, never empty.
@@ -17,6 +18,7 @@ use pk_cli_social::{mark_answered, Comment};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::extra::Pace;
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
@@ -45,6 +47,22 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
     pub comments: Vec<Comment>,
+    /// The post's count of comments when the snapshot read this thread, so
+    /// the next one reads it again only when that count changed. None for a
+    /// thread read when a person asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+/// A thread the snapshot could not read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Failed {
+    /// The post's count of comments then.
+    count: Option<u64>,
+    /// Snapshots in a row that failed at that count.
+    times: u32,
+    /// When the last of them was.
+    at: String,
 }
 
 /// A list of followers, or of those followed, as last read.
@@ -63,6 +81,9 @@ struct Kept {
     platform: String,
     #[serde(default)]
     threads: BTreeMap<String, Thread>,
+    /// The posts whose thread the snapshot last failed to read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    failed: BTreeMap<String, Failed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     followers: Option<FollowList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +128,7 @@ fn begin(data: &Path, platform: &str, unusable: Unusable) -> Result<Draft, Probl
     let (kept, replaces) = match load(data, platform) {
         Ok(k) => (k, false),
         Err(Fault::Unusable(_)) if unusable == Unusable::SetAside => (Kept::default(), true),
-        Err(e) => return Err(Problem::new("failed", e.to_string())),
+        Err(e) => return Err(Problem::new("local", e.to_string())),
     };
     Ok(Draft { kept, replaces })
 }
@@ -136,7 +157,7 @@ fn save(data: &Path, platform: &str, draft: Draft) -> Result<Option<String>, Pro
         })?;
         Ok(Some(aside.display().to_string()))
     };
-    write().map_err(|e| Problem::new("failed", e.to_string()))
+    write().map_err(|e| Problem::new("local", e.to_string()))
 }
 
 /// Drop what is kept of posts the store no longer has.
@@ -157,6 +178,7 @@ impl Kept {
     fn drop_gone(&mut self, posts: &[&PostRow]) {
         let ids: BTreeSet<&str> = posts.iter().map(|p| p.id.as_str()).collect();
         self.threads.retain(|id, _| ids.contains(id.as_str()));
+        self.failed.retain(|id, _| ids.contains(id.as_str()));
     }
 }
 
@@ -182,6 +204,14 @@ pub fn kept_files(data: &Path, platform: &str) -> Vec<PathBuf> {
     files
 }
 
+/// What `forget` deletes: the kept people and threads, any copy set aside,
+/// and the message threads the snapshot kept for the phone.
+pub fn forgettable(data: &Path, platform: &str) -> Vec<PathBuf> {
+    let mut files = kept_files(data, platform);
+    files.extend(crate::messages::kept_file(data, platform));
+    files
+}
+
 /// Delete everything kept for a platform: other people's names and words.
 /// Nothing on the platform changes.
 pub fn forget(data: &Path, platform: &str) -> Result<Vec<PathBuf>, CliError> {
@@ -194,7 +224,7 @@ pub fn forget(data: &Path, platform: &str) -> Result<Vec<PathBuf>, CliError> {
     let name = format!("{REFRESH_LOCK}{platform}");
     let _one = FileLock::acquire(data, &name, WAIT)?.ok_or_else(busy)?;
     let _lock = PlatformLock::acquire(data, platform, WAIT)?.ok_or_else(busy)?;
-    let files = kept_files(data, platform);
+    let files = forgettable(data, platform);
     for f in &files {
         std::fs::remove_file(f).map_err(|e| CliError::Other(format!("{}: {e}", f.display())))?;
     }
@@ -235,7 +265,7 @@ pub fn read_thread(
 ) -> Result<Thread, Problem> {
     let _lock = lock(data, platform, LOCK_WAIT)?;
     let cli = open(cfg, platform)?;
-    let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays)?;
+    let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays, None)?;
     Ok(thread)
 }
 
@@ -246,6 +276,7 @@ fn fetch(
     platform: &str,
     post_id: &str,
     unusable: Unusable,
+    count: Option<u64>,
 ) -> Result<(Thread, Option<String>), Problem> {
     let mut draft = begin(data, platform, unusable)?;
     let got = cli.comments(post_id)?;
@@ -253,9 +284,11 @@ fn fetch(
         read_at: store::now(),
         more: got.more,
         comments: got.items,
+        count,
     };
     t.comments.iter_mut().for_each(mark_answered);
     draft.kept.threads.insert(post_id.to_string(), t.clone());
+    draft.kept.failed.remove(post_id);
     let aside = save(data, platform, draft)?;
     Ok((t, aside))
 }
@@ -584,7 +617,7 @@ pub struct Refreshed {
 /// the Keychain ends as `timeout` or `signin`: another would only raise
 /// another dialog, so nothing more is asked.
 fn stops(p: &Problem) -> bool {
-    !matches!(p.state, "failed" | "unavailable")
+    !matches!(p.state, "failed" | "unavailable" | "local")
 }
 
 /// Read a platform's comments or followers again, because a person asked.
@@ -646,7 +679,7 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     let (mut read, mut in_a_row) = (0, 0);
     for p in &wanted {
         let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside));
+            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside, None));
         match got {
             Ok((_, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -678,21 +711,8 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     }
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
-        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
-            let mut draft = begin(data, &platform, Unusable::SetAside)?;
-            let (people, truncated) = cli.follows(which)?;
-            let n = people.len();
-            let list = FollowList {
-                read_at: store::now(),
-                truncated,
-                people,
-            };
-            match which {
-                Follow::Followers => draft.kept.followers = Some(list),
-                Follow::Following => draft.kept.following = Some(list),
-            }
-            Ok((n, save(data, &platform, draft)?))
-        });
+        let got = lock(data, &platform, LOCK_WAIT)
+            .and_then(|_lock| follow_once(cli, data, &platform, which));
         match got {
             Ok((n, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -709,5 +729,538 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
                 }
             }
         }
+    }
+}
+
+/// One follow list read and kept; the caller holds the platform's lock.
+fn follow_once(
+    cli: &Cli,
+    data: &Path,
+    platform: &str,
+    which: Follow,
+) -> Result<(usize, Option<String>), Problem> {
+    let mut draft = begin(data, platform, Unusable::SetAside)?;
+    let (people, truncated) = cli.follows(which)?;
+    let n = people.len();
+    let list = FollowList {
+        read_at: store::now(),
+        truncated,
+        people,
+    };
+    match which {
+        Follow::Followers => draft.kept.followers = Some(list),
+        Follow::Following => draft.kept.following = Some(list),
+    }
+    Ok((n, save(data, platform, draft)?))
+}
+
+// ---- the scheduled snapshot --------------------------------------------------------
+
+/// At most this many threads are read again in one snapshot, newest first.
+const THREADS_PER_SNAPSHOT: usize = 10;
+/// Snapshots in a row that try a thread which cannot be read.
+const THREAD_TRIES: u32 = 2;
+/// How long a thread that failed that often is left before another try.
+const THREAD_REST: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+/// What the scheduled snapshot reads of a platform's people when the phone
+/// copy carries them (`phone_people`), after the platform's posts are
+/// stored: both follow lists, and each post's thread whose count of
+/// comments is not the one it was read at, newest first, at most
+/// `THREADS_PER_SNAPSHOT`. A post whose count is 0 and that has no thread
+/// kept is not read; one whose count is not reported always is. `pace`
+/// spaces the calls, ends them at the first refusal and keeps a warning for
+/// each that fails.
+pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path, pace: &mut Pace) {
+    let platform = cli.cfg.name.clone();
+    let aside = |pace: &mut Pace, at: Option<String>| {
+        if let Some(at) = at {
+            pace.warnings.push(format!(
+                "people: a copy this version could not use was set aside as {at}"
+            ));
+        }
+    };
+    if Cli::lists_follows(&cli.cfg) {
+        // `following` reads the followers too, to say who follows back.
+        for (which, what, requests) in [
+            (Follow::Followers, "people followers", 1),
+            (Follow::Following, "people following", 2),
+        ] {
+            let got = pace.ask(what, requests, || follow_once(cli, data, &platform, which));
+            if let Some((_, at)) = got {
+                aside(pace, at);
+            }
+        }
+    }
+    let kept = match load(data, &platform) {
+        Ok(k) => k,
+        Err(e) => return pace.warnings.push(format!("people: {e}")),
+    };
+    for p in due_threads(&kept, posts, &platform) {
+        let what = format!("people comments on {}", p.id);
+        let count = p.counts.comments;
+        let mut times = 0;
+        let got = pace.ask(&what, 1, || {
+            fetch(cli, data, &platform, &p.id, Unusable::SetAside, count).inspect_err(|e| {
+                // Not a sign-in, which says nothing about this post.
+                if matches!(e.state, "failed" | "unavailable" | "timeout") {
+                    times = note_failed(data, &platform, &p.id, count);
+                }
+            })
+        });
+        if let Some((_, at)) = got {
+            aside(pace, at);
+        }
+        if times >= THREAD_TRIES {
+            pace.warnings.push(format!(
+                "{what}: not read {times} times in a row, so it is left for a day and its kept copy may miss new comments; open the post's comments to read it now"
+            ));
+        }
+    }
+}
+
+/// Remember that a thread could not be read, so it does not hold up the
+/// others, and answer how often in a row. Best effort: what cannot be kept
+/// is tried again.
+fn note_failed(data: &Path, platform: &str, post_id: &str, count: Option<u64>) -> u32 {
+    let Ok(mut draft) = begin(data, platform, Unusable::Stays) else {
+        return 0;
+    };
+    let was = draft.kept.failed.get(post_id);
+    let times = was.filter(|f| f.count == count).map_or(0, |f| f.times) + 1;
+    draft.kept.failed.insert(
+        post_id.to_string(),
+        Failed {
+            count,
+            times,
+            at: store::now(),
+        },
+    );
+    save(data, platform, draft).map_or(0, |_| times)
+}
+
+/// The posts whose thread the snapshot reads now, newest first. One that
+/// failed last time goes after the others, and one that failed
+/// `THREAD_TRIES` times is left for a day, unless its count changes or a
+/// person reads it, since the fault is most likely that post's own.
+fn due_threads<'a>(
+    kept: &Kept,
+    posts: &'a [pk_cli_social::Post],
+    platform: &str,
+) -> Vec<&'a pk_cli_social::Post> {
+    let failed = |p: &pk_cli_social::Post| match kept.failed.get(&p.id) {
+        Some(f) if f.count == p.counts.comments => f.times,
+        _ => 0,
+    };
+    let resting = |p: &pk_cli_social::Post| {
+        failed(p) >= THREAD_TRIES
+            && kept.failed[&p.id]
+                .at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|at| jiff::Timestamp::now().duration_since(at) < THREAD_REST)
+    };
+    let mut due: Vec<&pk_cli_social::Post> = posts
+        .iter()
+        .filter(|p| p.platform == platform)
+        .filter(|p| match (kept.threads.get(&p.id), p.counts.comments) {
+            (None, Some(0)) => false,
+            (None, _) => true,
+            (Some(t), now) => now.is_none() || t.count != now,
+        })
+        .filter(|p| !resting(p))
+        .collect();
+    due.sort_by(|a, b| {
+        let newest = b.published_at.cmp(&a.published_at);
+        failed(a).cmp(&failed(b)).then(newest)
+    });
+    due.truncate(THREADS_PER_SNAPSHOT);
+    due
+}
+
+// ---- the phone's copy --------------------------------------------------------------
+
+/// One comment as the phone copy holds it: named fields only, no author id,
+/// no address, and the comment's id replaced by its place in the thread
+/// (`c1`, `c1.2` for a reply), so the page can still point at it.
+fn phone_comment(c: &Comment, at: &str) -> serde_json::Value {
+    let replies: Vec<_> = c
+        .replies
+        .iter()
+        .enumerate()
+        .map(|(i, r)| phone_comment(r, &format!("{at}.{}", i + 1)))
+        .collect();
+    serde_json::json!({
+        "comment_id": at,
+        "author": c.author,
+        "text": c.text,
+        "created_at": c.created_at,
+        "likes": c.likes,
+        "yours": c.yours,
+        "answered": c.answered,
+        "we_liked": c.we_liked,
+        "held_for_review": c.held_for_review,
+        "replies": replies,
+        "replies_cut": c.replies_cut,
+    })
+}
+
+/// A comment and every reply under it, at any depth.
+fn every(c: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let mut out = vec![c];
+    for r in c["replies"].as_array().into_iter().flatten() {
+        out.extend(every(r));
+    }
+    out
+}
+
+/// A platform's people and threads for the phone copy, from what is kept:
+/// each person by name with whether they follow and are followed and their
+/// comments; each post's thread; and the comments still waiting for an
+/// answer, newest first. No id of anyone else, and no path.
+pub fn phone(posts: &[PostRow], data: &Path, platform: &str) -> serde_json::Value {
+    let Ok(mut k) = load(data, platform) else {
+        return serde_json::Value::Null;
+    };
+    let on = on_platform(posts, platform);
+    k.drop_gone(&on);
+    let comments = comments_read(&k, &on);
+    let all_read = comments.all();
+    let people: Vec<_> = join(&k, &on, all_read)
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "name": p.name,
+                "follows_you": p.follows_you,
+                "you_follow": p.you_follow,
+                "comments": p.comments,
+                "last_comment_at": p.last_comment_at,
+                "posts": p.posts,
+            })
+        })
+        .collect();
+    let list = |l: &Option<FollowList>| {
+        l.as_ref().map(|l| {
+            serde_json::json!({"read_at": l.read_at, "count": l.people.len(), "truncated": l.truncated})
+        })
+    };
+    let titles: BTreeMap<&str, Option<&String>> = on
+        .iter()
+        .map(|p| (p.id.as_str(), p.title.as_ref()))
+        .collect();
+    let mut threads = serde_json::Map::new();
+    let mut waiting = Vec::new();
+    for (post, t) in &k.threads {
+        let shown: Vec<_> = t
+            .comments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| phone_comment(c, &format!("c{}", i + 1)))
+            .collect();
+        for c in shown.iter().flat_map(every) {
+            if c["yours"] == false && c["answered"] == false {
+                waiting.push(serde_json::json!({
+                    "post_id": post,
+                    "title": titles.get(post.as_str()).copied().flatten(),
+                    "comment_id": c["comment_id"],
+                    "author": c["author"],
+                    "text": c["text"],
+                    "created_at": c["created_at"],
+                    "read_at": t.read_at,
+                }));
+            }
+        }
+        threads.insert(
+            post.clone(),
+            serde_json::json!({"read_at": t.read_at, "more": t.more, "comments": shown}),
+        );
+    }
+    waiting.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    serde_json::json!({
+        "followers": list(&k.followers),
+        "following": list(&k.following),
+        "comments": comments,
+        "people": people,
+        "threads": threads,
+        "unanswered": waiting,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PlatformCfg;
+    use pk_cli_social::PostCounts;
+
+    /// A stand-in `pixoo` answering `body`'s cases, each call kept in `calls`.
+    fn fake(dir: &Path, body: &str) -> Cli {
+        let p = dir.join("pixoo");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> {}/calls\ncase \"$*\" in\n  \"info --json\") echo '{{\"schema\":\"cli-info/v1\",\"name\":\"pixoo\",\"version\":\"1.0.0\",\"profiles\":[\"social/v1\"]}}' ;;\n{body}\n  *) exit 2 ;;\nesac\n",
+            dir.display()
+        );
+        std::fs::write(&p, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Cli::probe(&PlatformCfg {
+            name: "divoom".into(),
+            program: p.display().to_string(),
+            prefix: vec!["community".into()],
+            args: vec![],
+            legacy: None,
+            disabled: false,
+        })
+        .unwrap()
+    }
+
+    fn post(id: &str, comments: Option<u64>, day: u32) -> pk_cli_social::Post {
+        let mut p: pk_cli_social::Post = serde_json::from_value(serde_json::json!({
+            "platform": "divoom", "id": id, "views": null, "likes": null, "comments": comments,
+            "shares": null, "saves": null, "published_at": format!("2026-12-{day:02}T12:00:00Z")
+        }))
+        .unwrap();
+        p.counts.comments = comments;
+        p
+    }
+
+    fn thread(count: Option<u64>) -> Thread {
+        Thread {
+            read_at: "2026-12-10T12:00:00Z".into(),
+            more: false,
+            comments: vec![],
+            count,
+        }
+    }
+
+    #[test]
+    fn a_thread_is_due_when_its_count_changed_or_is_not_reported_newest_first_ten_at_most() {
+        let mut k = Kept::default();
+        k.threads.insert("900001".into(), thread(Some(2)));
+        k.threads.insert("900002".into(), thread(Some(2)));
+        k.threads.insert("900003".into(), thread(None));
+        let mut posts = vec![
+            post("900001", Some(2), 1),
+            post("900002", Some(3), 2),
+            post("900003", None, 3),
+            post("900004", Some(0), 4),
+        ];
+        let ids = |posts: &[pk_cli_social::Post], k: &Kept| -> Vec<String> {
+            due_threads(k, posts, "divoom")
+                .iter()
+                .map(|p| p.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&posts, &k),
+            ["900003", "900002"],
+            "changed or unknown; no comments and no thread is not read"
+        );
+        for n in 10..22 {
+            posts.push(post(&format!("9000{n}"), Some(1), n));
+        }
+        let due = ids(&posts, &k);
+        assert_eq!(due.len(), THREADS_PER_SNAPSHOT);
+        assert_eq!(due[0], "900021", "newest first");
+    }
+
+    #[test]
+    fn a_thread_that_always_fails_holds_up_no_other_and_is_left_after_two_tries() {
+        let d = tempfile::tempdir().unwrap();
+        let posts = [post("900001", Some(1), 1), post("900002", Some(1), 2)];
+        let due = || -> Vec<String> {
+            let k = load(d.path(), "divoom").unwrap();
+            let due = due_threads(&k, &posts, "divoom");
+            due.iter().map(|p| p.id.clone()).collect()
+        };
+        assert_eq!(due(), ["900002", "900001"]);
+        note_failed(d.path(), "divoom", "900002", Some(1));
+        assert_eq!(due(), ["900001", "900002"], "after the others");
+        note_failed(d.path(), "divoom", "900002", Some(1));
+        assert_eq!(due(), ["900001"], "left until its count changes");
+        let k = load(d.path(), "divoom").unwrap();
+        let more = [post("900002", Some(2), 2)];
+        assert_eq!(due_threads(&k, &more, "divoom").len(), 1);
+        let mut k = k;
+        k.failed.get_mut("900002").unwrap().at = "2026-01-01T00:00:00Z".into();
+        let ids: Vec<_> = due_threads(&k, &posts, "divoom")
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids, ["900001", "900002"], "tried again after a day, last");
+
+        // The snapshot says which thread it leaves.
+        let cli = fake(d.path(), "  *comments*) echo '{\"error\":{\"code\":\"other\",\"message\":\"unreadable\"}}'; exit 1 ;;\n  \"community follow\"*) exit 1 ;;");
+        let crate::extra::Turn::Now(mut pace) =
+            Pace::begin(d.path(), "divoom", "2026-12-12T00:00:00Z", false)
+        else {
+            panic!("the first run's turn");
+        };
+        snapshot_read(&cli, &more, d.path(), &mut pace);
+        snapshot_read(&cli, &more, d.path(), &mut pace);
+        let w = pace.finish().0;
+        assert!(w.iter().any(|w| w.contains("left for a day")), "{w:?}");
+    }
+
+    #[test]
+    fn a_sign_in_stops_the_snapshot_s_reads_and_a_set_aside_copy_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/people");
+        let cli = fake(
+            d.path(),
+            &format!(
+                "  \"community followers --json\") cat {fx}/followers.json ;;\n  \"community following --json\") cat {fx}/following.json ;;\n  \"community comments list --json -- \"*) echo '{{\"error\":{{\"code\":\"auth\",\"message\":\"the sign-in was refused\"}}}}'; exit 3 ;;"
+            ),
+        );
+        std::fs::create_dir_all(d.path().join("people")).unwrap();
+        std::fs::write(d.path().join("people/divoom.json"), "not json").unwrap();
+        let posts = [post("900001", Some(1), 1), post("900002", Some(1), 2)];
+        let crate::extra::Turn::Now(mut pace) =
+            Pace::begin(d.path(), "divoom", "2026-12-12T00:00:00Z", false)
+        else {
+            panic!("the first run's turn");
+        };
+        snapshot_read(&cli, &posts, d.path(), &mut pace);
+        let w = pace.finish().0;
+        assert!(w.iter().any(|w| w.contains("set aside")), "{w:?}");
+        assert!(
+            w.iter().any(|w| w.starts_with("people comments on 900002")),
+            "{w:?}"
+        );
+        let calls = std::fs::read_to_string(d.path().join("calls")).unwrap();
+        assert_eq!(
+            calls.matches("comments list").count(),
+            1,
+            "nothing asked after a sign-in: {calls}"
+        );
+        assert!(
+            load(d.path(), "divoom").unwrap().failed.is_empty(),
+            "a sign-in is not the post's fault"
+        );
+        assert_eq!(
+            load(d.path(), "divoom")
+                .unwrap()
+                .followers
+                .unwrap()
+                .people
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn messages_that_cannot_be_read_keep_the_last_copy_and_forget_removes_them() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = fake(
+            d.path(),
+            "  \"community messages --json --limit 10\") echo '{\"schema\":\"pixoo-community-messages/v1\",\"total\":1,\"threads\":[{\"user_id\":900071,\"name\":\"Commenter A\",\"date\":null,\"last_message\":\"Hi\"}]}' ;;",
+        );
+        let read = |cli: &Cli, hour: &str| {
+            let crate::extra::Turn::Now(mut pace) = Pace::begin(d.path(), "divoom", hour, false)
+            else {
+                panic!("{hour} has its turn");
+            };
+            crate::messages::read(cli, d.path(), &mut pace);
+            pace.finish().0
+        };
+        assert!(read(&ok, "2026-12-12T00:00:00Z").is_empty());
+        for (n, body) in [
+            "  \"community messages --json --limit 10\") echo '{\"schema\":\"pixoo-community-messages/v1\"}' ;;",
+            "  \"community messages --json --limit 10\") echo '{\"error\":{\"code\":\"upstream\",\"message\":\"no answer\"}}'; exit 5 ;;",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad = fake(d.path(), body);
+            let hour = format!("2026-12-12T0{}:00:00Z", n + 1);
+            assert_eq!(read(&bad, &hour).len(), 1);
+            let kept = crate::messages::kept(d.path(), "divoom").unwrap().unwrap();
+            assert_eq!(kept["threads"][0]["last_message"], "Hi", "the last copy stays");
+        }
+        let gone: Vec<_> = forgettable(d.path(), "divoom");
+        assert!(gone.iter().any(|f| f.ends_with("messages/divoom.json")));
+        forget(d.path(), "divoom").unwrap();
+        assert!(crate::messages::kept(d.path(), "divoom").unwrap().is_none());
+    }
+
+    #[test]
+    fn the_phone_copy_holds_names_and_words_but_no_one_s_id() {
+        let d = tempfile::tempdir().unwrap();
+        let people = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/kept/people-v1.json"
+        );
+        std::fs::create_dir_all(d.path().join("people")).unwrap();
+        std::fs::copy(people, d.path().join("people/divoom.json")).unwrap();
+        let mut waiting = Comment::new(
+            "divoom",
+            "900001",
+            "100000009",
+            "Commenter C",
+            "Is this for sale?",
+        );
+        waiting.author_id = Some("900073".into());
+        waiting.answered = Some(false);
+        waiting.url = Some("https://divoom.example/c/100000009".into());
+        let mut k = load(d.path(), "divoom").unwrap();
+        k.threads.get_mut("900001").unwrap().comments.push(waiting);
+        save(
+            d.path(),
+            "divoom",
+            Draft {
+                kept: k,
+                replaces: false,
+            },
+        )
+        .unwrap();
+        let post = PostRow {
+            platform: "divoom".into(),
+            id: "900001".into(),
+            url: None,
+            title: Some("Example Lake".into()),
+            caption: None,
+            kind: None,
+            visibility: None,
+            published_at: None,
+            scheduled_at: None,
+            design: None,
+            joined_by: None,
+            variant: None,
+            series: None,
+            suggested: None,
+            counts: PostCounts {
+                views: None,
+                likes: None,
+                comments: Some(4),
+                shares: None,
+                saves: None,
+            },
+            as_of: None,
+            last_seen: "2026-12-10T12:00:00Z".into(),
+        };
+        let v = phone(&[post], d.path(), "divoom");
+        let said = v.to_string();
+        assert!(said.contains("Commenter A") && said.contains("Lovely colours"));
+        for id in [
+            "900070",
+            "900071",
+            "900072",
+            "900073",
+            "100000001",
+            "100000009",
+            "divoom.example",
+        ] {
+            assert!(!said.contains(id), "{id} in {said}");
+        }
+        assert_eq!(v["unanswered"].as_array().unwrap().len(), 1);
+        assert_eq!(v["unanswered"][0]["author"], "Commenter C");
+        assert_eq!(v["unanswered"][0]["comment_id"], "c2");
+        assert_eq!(v["unanswered"][0]["title"], "Example Lake");
+        assert_eq!(
+            v["threads"]["900001"]["comments"][0]["replies"][1]["comment_id"],
+            "c1.2"
+        );
+        assert_eq!(v["followers"]["count"], 1);
     }
 }

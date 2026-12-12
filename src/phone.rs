@@ -2,8 +2,9 @@
 //! Content, Calendar and Reception show, with each number's reading time,
 //! the design art at 64 by 64, and how many comments waited when the Inbox
 //! was last read, and the account's own level and the running contest
-//! (`account.rs`). It holds no comment, no commenter and no follower: those
-//! stay on this computer. Making it calls no platform tool.
+//! (`account.rs`). It holds no comment, no commenter and no follower unless
+//! the owner turns on `phone_people` or `phone_messages`; never anyone
+//! else's id. Making it calls no platform tool.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -86,9 +87,50 @@ pub fn document(cfg: &Config, store: &Store, data: &Path) -> Result<Value, CliEr
         "history": history,
         "history_days": HISTORY_DAYS,
         "inbox": inbox::seen(data),
-        "account": crate::account::all(data, &cfg.platforms().into_iter().map(|p| p.name).collect::<Vec<_>>()),
+        "account": account(cfg, data),
+        "people": people(cfg, store, &rec, data)?,
         "art": drawings(cfg, &content),
     }))
+}
+
+/// Each platform's own standing, and with `phone_messages` its message
+/// threads (names, times and last messages).
+fn account(cfg: &Config, data: &Path) -> Map<String, Value> {
+    let names: Vec<String> = cfg.platforms().into_iter().map(|p| p.name).collect();
+    let mut all = crate::account::all(data, &names);
+    if cfg.phone_messages {
+        for name in &names {
+            if let Ok(Some(m)) = crate::messages::kept(data, name) {
+                all.entry(name.clone()).or_insert_with(|| json!({}))["messages"] = m;
+            }
+        }
+    }
+    all
+}
+
+/// With `phone_people`, each platform that lists its followers: who
+/// follows and is followed, every kept thread and what waits for an
+/// answer, by name and text with no id (`people::phone`). Otherwise null.
+fn people(
+    cfg: &Config,
+    store: &Store,
+    rec: &views::Records,
+    data: &Path,
+) -> Result<Value, CliError> {
+    if !cfg.phone_people {
+        return Ok(Value::Null);
+    }
+    let posts = views::content_posts(store, rec)?;
+    let mut out = Map::new();
+    for p in cfg.platforms() {
+        if crate::platforms::Cli::lists_follows(&p) {
+            let v = crate::people::phone(&posts, data, &p.name);
+            if !v.is_null() {
+                out.insert(p.name, v);
+            }
+        }
+    }
+    Ok(Value::Object(out))
 }
 
 /// Without its warnings: they name this computer's files.
@@ -205,6 +247,15 @@ mod tests {
         for theirs in ["Commenter", "Follower", "Lovely"] {
             assert!(!said.contains(theirs), "{theirs}");
         }
+        assert!(doc["people"].is_null(), "off unless the owner turns it on");
+
+        // Turned on: names and words, and still no one's id.
+        let mut on = cfg.clone();
+        on.phone_people = true;
+        let doc = document(&on, &store, &data).unwrap();
+        let said = doc["people"].to_string();
+        assert!(said.contains("Commenter A"), "{said}");
+        assert!(!said.contains("900071"), "no one's id");
 
         let mut text = String::new();
         flate2::read::GzDecoder::new(&packed(&doc).unwrap()[..])

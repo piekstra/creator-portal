@@ -60,6 +60,11 @@ pub struct Problem {
     /// `unavailable`, `busy`, `timeout`, `failed`.
     pub state: &'static str,
     pub detail: String,
+    /// The platform itself failed the call, or did not answer in time, as
+    /// it does when it is asked too often. Not a call the tool refused, or
+    /// one for something that is not there.
+    #[serde(skip)]
+    pub refusal: bool,
 }
 
 impl Problem {
@@ -67,6 +72,7 @@ impl Problem {
         Problem {
             state,
             detail: detail.into(),
+            refusal: false,
         }
     }
 
@@ -79,7 +85,12 @@ impl Problem {
             Outcome::BadOutput(_) => "unavailable",
             _ => "failed",
         };
-        Problem::new(state, format!("{what}: {}", o.describe()))
+        Problem {
+            // Exit 5 is the tools' code for a failure at the platform.
+            refusal: matches!(state, "failed" | "timeout")
+                && matches!(o, Outcome::Failed { code: 5, .. } | Outcome::TimedOut(_)),
+            ..Problem::new(state, format!("{what}: {}", o.describe()))
+        }
     }
 }
 
@@ -373,9 +384,9 @@ impl Cli {
 
     /// One of `pixoo community`'s own documents (`rewards`, `contest`), read
     /// fresh and checked for its schema. Only a tool that lists follows has them.
-    pub fn pixoo_doc(&self, command: &str, want: &str) -> Result<Value, Problem> {
+    pub fn pixoo_doc(&self, command: &str, flags: &[&str], want: &str) -> Result<Value, Problem> {
         let what = format!("{} community {command}", self.cfg.program);
-        match self.call(&[command], &[], &[], READ_TIMEOUT) {
+        match self.call(&[command], flags, &[], READ_TIMEOUT) {
             Outcome::Ok(v) if v.get("schema").and_then(Value::as_str) == Some(want) => Ok(v),
             Outcome::Ok(v) => Err(Problem::new(
                 "unavailable",
@@ -584,6 +595,28 @@ mod tests {
     fn fixture(name: &str) -> Value {
         let p = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_a_failure_at_the_platform_or_no_answer_is_a_refusal() {
+        let failed = |code| Outcome::Failed {
+            code,
+            message: "said".into(),
+            remedy: None,
+        };
+        for (o, refusal) in [
+            (failed(5), true),
+            (Outcome::TimedOut(READ_TIMEOUT), true),
+            (failed(1), false),
+            (failed(2), false),
+            (failed(3), false),
+            (failed(4), false),
+            (Outcome::BadOutput("said".into()), false),
+            (Outcome::Missing("pixoo".into()), false),
+        ] {
+            let p = Problem::from_outcome("pixoo", &o);
+            assert_eq!(p.refusal, refusal, "{}", p.detail);
+        }
     }
 
     #[test]

@@ -11,12 +11,12 @@
 //   #/divoom                     your Divoom level, missions and the running contest
 //   #/inbox                      unanswered comments (reads every platform)
 //
-// The phone's copy has no playlists and no people: those addresses open
-// Content there.
+// The phone's copy has no playlists: that address opens Content there. Its
+// People view says so when the copy carries no one (phone_people off).
 
 import { PHONE } from "./api.js";
 
-export const VIEWS = PHONE ? ["content", "calendar", "reception", "divoom", "inbox"] : ["content", "calendar", "reception", "divoom", "playlists", "people", "inbox"];
+export const VIEWS = PHONE ? ["content", "calendar", "reception", "divoom", "people", "inbox"] : ["content", "calendar", "reception", "divoom", "playlists", "people", "inbox"];
 export const RANGES = [7, 30, 90];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -34,7 +34,7 @@ export function parse(hash = location.hash) {
       }
     });
   const [view, a, b, c] = parts;
-  if (PHONE && (view === "playlists" || view === "people")) return { view: "content" };
+  if (PHONE && view === "playlists") return { view: "content" };
   switch (view) {
     case "design":
       return a ? { view: "design", slug: a } : { view: "content" };

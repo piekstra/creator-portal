@@ -296,7 +296,7 @@ export function mount(root, ctx) {
   // ---- Divoom ----------------------------------------------------------------------
 
   function divoom(v) {
-    v.append(pageHead("Divoom", "Your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them."));
+    v.append(pageHead("Divoom", "Comments waiting for your answer and your messages when this copy carries them, your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them."));
     const body = h("div", { class: "g-dv" });
     v.append(body);
     return { leave: divoomView(body) };

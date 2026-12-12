@@ -1050,7 +1050,7 @@ function viewPlaylists(main) {
 }
 
 function viewDivoom(main) {
-  add(main, viewHead("Divoom", "Your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them.", []));
+  add(main, viewHead("Divoom", "Comments waiting for your answer and your messages when this copy carries them, your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them.", []));
   const body = h("div", { class: "pn-dv" });
   add(main, body);
   return divoomView(body);

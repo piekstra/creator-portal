@@ -581,6 +581,7 @@ mod tests {
             cli_version: None,
             posts: None,
             warnings: vec![],
+            extra: None,
         }
     }
 

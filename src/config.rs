@@ -142,6 +142,17 @@ pub struct Config {
     /// (`gdrive:<profile>/<folder id>`), used only by `publish`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_drive: Option<String>,
+    /// Put other people's names and words in the phone copy: who follows
+    /// and is followed, and each post's comments, by name and text only.
+    /// The snapshot then also reads the follow lists, and each thread whose
+    /// count of comments changed. Off unless the owner turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_people: bool,
+    /// Also put the direct-message threads in the phone copy (each
+    /// thread's name, time and last message), read by the snapshot. Off
+    /// unless the owner turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_messages: bool,
 }
 
 pub const DEFAULT_PORT: u16 = 8765;
@@ -156,7 +167,8 @@ pub const META_EVERY: u32 = 6;
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
                         port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
                         pixoo, phone_drive, alert_command, alert_blocks, \
-                        followers_command, followers_blocks, followers_hour";
+                        followers_command, followers_blocks, followers_hour, \
+                        phone_people, phone_messages";
 
 impl Config {
     /// The family's CLIs for each platform, under their installed names.
@@ -300,16 +312,17 @@ impl Config {
                 }
                 self.read_every = every;
             }
-            "alert_blocks" | "followers_blocks" => {
+            "alert_blocks" | "followers_blocks" | "phone_people" | "phone_messages" => {
                 let on = match value {
                     "on" | "true" | "yes" => true,
                     "off" | "false" | "no" | "" => false,
                     v => return Err(CliError::Usage(format!("{key} is on or off, not {v}"))),
                 };
-                if key == "alert_blocks" {
-                    self.alert_blocks = on
-                } else {
-                    self.followers_blocks = on
+                match key {
+                    "alert_blocks" => self.alert_blocks = on,
+                    "followers_blocks" => self.followers_blocks = on,
+                    "phone_people" => self.phone_people = on,
+                    _ => self.phone_messages = on,
                 }
             }
             "followers_hour" => {
@@ -440,6 +453,18 @@ mod tests {
         assert!(c.set("followers_hour", "24").is_err());
         c.set("followers_hour", "").unwrap();
         assert_eq!(c.followers_hour(), 20);
+    }
+
+    #[test]
+    fn the_phone_s_people_and_messages_are_off_until_turned_on() {
+        let mut c = Config::default();
+        assert!(!c.phone_people && !c.phone_messages);
+        c.set("phone_people", "on").unwrap();
+        c.set("phone_messages", "yes").unwrap();
+        assert!(c.phone_people && c.phone_messages);
+        c.set("phone_messages", "off").unwrap();
+        assert!(c.phone_people && !c.phone_messages);
+        assert!(c.set("phone_people", "maybe").is_err());
     }
 
     #[test]

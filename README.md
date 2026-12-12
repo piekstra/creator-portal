@@ -21,12 +21,14 @@ Google.
 | Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion; and each post nothing planned, on the day it went out | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
-| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards` and `contest` |
+| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards`, `contest` and, with `phone_messages`, `messages` |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
-| People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
+| People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh`, by opening posts and, with `phone_people`, by the snapshot |
 
-A read-only copy of Content, Calendar, Reception and Divoom can be read on a phone
+A read-only copy of Content, Calendar, Reception and Divoom (and, when you turn on
+`phone_people` or `phone_messages`, Divoom's People, comment threads and
+messages) can be read on a phone
 (On your phone, below).
 
 The page comes in three looks over the same data and the same addresses,
@@ -74,7 +76,8 @@ Divoom history can start before it is updated.
 The portal calls `accounts list`, `posts list --limit N`,
 `comments unanswered`, `comments list <post>` and
 `comments reply <post> <comment> <text>`. For Divoom, each snapshot also
-calls `pixoo community rewards` and `contest` (below). `meta` lists at most 100 posts at
+calls `pixoo community rewards` and `contest`, and more with the phone
+switches on (below). `meta` lists at most 100 posts at
 a time, so the portal asks it again, with `--until <day>`, for older ones;
 it cannot read past a day of more than 100. Each tool keeps its own sign-in
 and renews it under its own lock. The portal's lock covers only the
@@ -107,14 +110,39 @@ SQLite database it fills once an hour, and nothing else:
   stopped. A log line never replaces a reading the portal took in the same
   hour.
 - Divoom's snapshot also reads `pixoo community rewards` and `contest`,
-  under the same lock, and keeps the account's level, points, experience,
-  today's missions and the running contest in `account/divoom.json`, named
-  fields only. A part that cannot be read is a warning on the run and keeps
-  its last copy and reading time. A document missing the fields read, and a
-  copy that cannot be written, are warnings too. A copy this build cannot
-  use, such as a newer portal's, is set aside as
-  `account/divoom.set-aside-<time>.json` and not written over. It is read only when the portal reads
-  Divoom itself, not in an hour the watcher's log stands in.
+  and keeps the account's level, points, experience, today's missions and
+  the running contest in `account/divoom.json`, named fields only. A part
+  that cannot be read is a warning on the run and keeps its last copy and
+  reading time. A document missing the fields read, and a copy that cannot
+  be written, are warnings too. A copy this build cannot use, such as a
+  newer portal's, is set aside as `account/divoom.set-aside-<time>.json`
+  and not written over.
+- With `phone_people` on, the same snapshot also reads Divoom's two follow
+  lists and the threads of the posts whose count of comments changed since
+  their thread was read, newest first, at most 10 a run. With
+  `phone_messages` on, it reads the newest 10 message threads. Off, it reads
+  neither, and with `phone_messages` off it deletes `messages/divoom.json`.
+  A people copy this build cannot use is set aside with a warning.
+- Those reads beyond the posts are made only when the portal reads Divoom
+  itself, after the posts are stored, and they give way first. Divoom
+  publishes no limit on reads, so:
+  - they run one at a time, 3 seconds apart, at most once an hour in
+    scheduled runs, and each takes the platform's lock for itself;
+  - the first one refused, or not answered in time, ends them for that run.
+    Nothing is retried. The time to the next doubles, up to 6 hours, and
+    halves again after each run with no refusal. A wait also holds for
+    Refresh and for `snapshot --again`;
+  - a thread that could not be read goes after the others, and after two
+    failures is left for a day, with a warning on the run, unless its count
+    changes or you read it yourself;
+  - the alert command is told once, as `divoom extra reads`, and once more
+    when they work again;
+  - `extra/divoom.json` keeps two weeks of hours with the calls made and the
+    least number of requests they came to; `creator-portal status` prints
+    the last 24 hours. A run makes 5 requests; `phone_people` adds
+    3 and one for each changed thread (at most 10), and `phone_messages`
+    adds one or more (at most 11).
+  The posts are read every hour either way.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
@@ -290,7 +318,8 @@ comments beside it.
 
 What was read stays in the data directory until it is read again. Reading
 all of a platform's comments or followers again drops the comments of posts
-the portal no longer has. `people forget <platform>` deletes all of it. A
+the portal no longer has. `people forget <platform>` deletes all of it,
+with the message threads kept for the phone. A
 copy this version cannot use (a newer portal's, or a damaged file) is never
 written over: the next such reading to come through sets it aside under
 another name, and People says where.
@@ -311,10 +340,11 @@ and no others.
 
 | On the phone | On your computer only |
 |---|---|
-| Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers |
+| Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers, unless `phone_people` is on |
 | Each post's last seven days by the hour | Its history before that |
 | How many comments waited on each platform when the Inbox was last read, and when that was | The Inbox itself |
 | Divoom: your level, points, experience and today's missions, and the gallery's running contest with Divoom's announcements | |
+| With `phone_people`: Divoom's People view, each post's comment thread, and the comments waiting for your answer; with `phone_messages`: the message threads | Ids of the people in them |
 | Each design's art at 64 by 64 pixels, when its file is a GIF | Playlists and tunes |
 | | Refresh, links and replies |
 
@@ -474,6 +504,8 @@ Settings live in `~/.config/creator-portal/config.json`
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
+| `phone_people` | `on` puts Divoom's people in the phone copy: followers and those you follow by name, who follows back, every kept comment thread, and the comments waiting for your answer, with no one's id. The hourly snapshot then also reads both follow lists, and each post's thread whose count of comments changed (at most 10 a run). Default off |
+| `phone_messages` | `on` puts your newest 10 Divoom message threads in the phone copy (each one's name, time and last message), read by the hourly snapshot. Default off |
 | `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
 | `alert_blocks` | `on` to also give that tool the alert as Slack Block Kit cards on its standard input, for `slck … --blocks-stdin` (default `off`) |
 | `followers_command` | The tool the daily followers card goes through, set like `alert_command` (see [Followers card](#followers-card)) |
@@ -506,7 +538,7 @@ any later ledger or calendar entry for the post outranks it.
 |---|---|
 | `serve [--port N] [--writes] [--open]` | The web portal |
 | `snapshot [--scheduled] [--again] [--platform P]` | Read every platform and store this hour |
-| `status` | Each platform's state, last good reading and any hold; the schedule; whether alerts can be sent |
+| `status` | Each platform's state, last good reading and any hold; the schedule; what the reads beyond Divoom's posts cost in the last 24 hours and when they run next; whether alerts can be sent |
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
@@ -514,7 +546,7 @@ any later ledger or calendar entry for the post outranks it.
 | `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
 | `people` | The People view's document |
 | `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |
-| `people forget <platform> [--dry-run \| --force]` | Delete the comments and follower lists kept for a platform |
+| `people forget <platform> [--dry-run \| --force]` | Delete the comments, follower lists and message threads kept for a platform |
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |

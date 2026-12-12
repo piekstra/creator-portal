@@ -12,10 +12,12 @@ mod account;
 mod alert;
 mod art;
 mod config;
+mod extra;
 mod followers;
 mod import;
 mod inbox;
 mod kept;
+mod messages;
 mod paths;
 mod people;
 mod phone;
@@ -470,7 +472,20 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let sched = schedule::status(&schedule::SNAPSHOT).ok();
             let alerts = alert::status(&cfg, &store);
             let card = followers::status(&cfg, &store);
-            let doc = json!({"data_dir": store.dir.display().to_string(), "schedule": sched, "alerts": alerts, "followers_card": card, "platforms": st});
+            let this_hour = store::hour_of(jiff::Timestamp::now());
+            let extra: serde_json::Map<String, Value> = cfg
+                .platforms()
+                .iter()
+                .filter(|p| platforms::Cli::lists_follows(p))
+                .map(|p| {
+                    (
+                        p.name.clone(),
+                        extra::status(&store.dir, &p.name, &this_hour),
+                    )
+                })
+                .filter(|(_, v)| !v.is_null())
+                .collect();
+            let doc = json!({"extra_reads": extra, "data_dir": store.dir.display().to_string(), "schedule": sched, "alerts": alerts, "followers_card": card, "platforms": st});
             output::emit(json_mode, "creator-portal-status", doc, |_| {
                 println!("data: {}", store.dir.display());
                 if let Some(s) = &sched {
@@ -482,6 +497,18 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                         "not installed"
                     };
                     println!("schedule: {state}");
+                }
+                for (name, e) in &extra {
+                    if let Some(why) = e["error"].as_str() {
+                        println!("extra reads: {name}: {why}");
+                        continue;
+                    }
+                    let day = &e["last_24_hours"];
+                    println!(
+                        "extra reads: {name}: every {} h, next {}; last 24 h: {} runs, {} calls, at least {} requests, {} refused",
+                        e["every_hours"], e["next"].as_str().unwrap_or(""),
+                        day["runs"], day["calls"], day["requests"], day["refused"]
+                    );
                 }
                 if let Some(a) = &alerts {
                     match a["detail"].as_str() {
@@ -1093,7 +1120,7 @@ fn people_forget(cli: &Cli, platform: &str, dry_run: bool, force: bool) -> Resul
     let names = |files: &[std::path::PathBuf]| -> Vec<String> {
         files.iter().map(|f| f.display().to_string()).collect()
     };
-    let standing = names(&people::kept_files(&data, platform));
+    let standing = names(&people::forgettable(&data, platform));
     let emit = |deleted: &[String]| {
         output::emit(
             cli.common.json,

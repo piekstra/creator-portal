@@ -235,6 +235,10 @@
 .cp-dv-done .cp-dv-mission-name { color: var(--text-2); }
 .cp-dv-tick { font-weight: 700; color: var(--text-2); }
 .cp-dv-done .cp-dv-tick { color: var(--good-text, var(--text)); }
+.cp-dv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.cp-dv-line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
+.cp-dv-who { font-weight: 600; overflow-wrap: anywhere; }
+.cp-dv-text { margin: 2px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .cp-dv-news h4 { margin: 14px 0 6px; font-size: .9em; }
 .cp-dv-news ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .cp-dv-news li { overflow-wrap: anywhere; }

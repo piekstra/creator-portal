@@ -7,7 +7,10 @@
 | Settings: paths to the plan, ledgers, watcher files and design art, the port, the platform list, the alert and followers commands | `~/.config/creator-portal/config.json` |
 | The snapshot store: posts, hourly counts, follower counts, each run's outcome, links (made by hand, or by confirming a suggestion), holds, accepted tool binaries, and every reply attempt with its text | `portal.db` in the data directory (owner-only) |
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
-| Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
+| How many Divoom calls each of the last two weeks' hours made beyond the posts, and the tool's message when one was refused | `extra/<platform>.json` in the data directory |
+| Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read, by you or, with `phone_people`, by the hourly snapshot. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
+| With `phone_messages`: your newest 10 direct-message threads, each with the other person's name, its time and its last message, as the hourly snapshot last read them. The next snapshot with it off deletes them, and so does `people forget <platform>` | `messages/<platform>.json` in the data directory |
+| Your Divoom level, points, missions and the running contest, as last read | `account/<platform>.json` in the data directory |
 | When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
 | Backups of the store | `backups/` in the data directory (owner-only) |
@@ -66,8 +69,19 @@ Nothing is uploaded unless you set it up (README, "On your phone").
 - **What leaves your computer.** One gzipped JSON file, to your own Google
   Drive: your designs, posts and plan, the counts each platform reported
   with their times, each platform's state, how many comments wait, and the
-  art at 64 by 64 pixels. It holds no comment, no name or id of a person who
-  commented or follows you, and no path or error text of your computer.
+  art at 64 by 64 pixels, and your own Divoom level, missions and the
+  running contest. It holds no path or error text of your computer, and no
+  id of anyone else. Unless you turn them on, it holds no comment and no
+  name of a person who commented or follows you:
+  - `phone_people` adds, for Divoom, each follower's and followed person's
+    name, whether each follows back, and each kept comment thread's names
+    and words, with the comments still waiting for your answer.
+  - `phone_messages` adds the name, time and last message of your newest 10
+    direct-message threads.
+  - Either one also makes the hourly snapshot read what it adds. Unlike the
+    computer's own store, the Drive file syncs to Google and to every device
+    signed in to it, and something deleted on the platform stays in it until
+    the next hourly upload. Turning one off leaves it out of the next upload.
 - **What the sign-in can reach.** `drive.file`: the files this app made.
   Not the rest of your Drive.
 - **The page** at `piekstra.github.io/creator-portal/` is fixed files built
@@ -114,7 +128,9 @@ Nothing is sent unless you set `alert_command` (README, "Alerts").
   message to the program you name, as its last argument: the run's hour,
   and each such platform's name and state, the hour a stop began, and up
   to 300 characters of the platform tool's own message, which can hold an
-  error's words or a path on this computer. With `alert_blocks` on, the
+  error's words or a path on this computer. A refusal of
+  Divoom's reads beyond the posts, and their return, is news the same way,
+  named `divoom extra reads`. With `alert_blocks` on, the
   same as Block Kit cards on its standard input, through a file in the
   data directory that is removed after the call. One left by a call that
   never returned is removed by the next card's call. Where it goes from there,
