@@ -21,11 +21,12 @@ Google.
 | Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion; and each post nothing planned, on the day it went out | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
+| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards` and `contest` |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
 | People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
 
-A read-only copy of Content, Calendar and Reception can be read on a phone
+A read-only copy of Content, Calendar, Reception and Divoom can be read on a phone
 (On your phone, below).
 
 The page comes in three looks over the same data and the same addresses,
@@ -72,7 +73,8 @@ Divoom history can start before it is updated.
 
 The portal calls `accounts list`, `posts list --limit N`,
 `comments unanswered`, `comments list <post>` and
-`comments reply <post> <comment> <text>`. `meta` lists at most 100 posts at
+`comments reply <post> <comment> <text>`. For Divoom, each snapshot also
+calls `pixoo community rewards` and `contest` (below). `meta` lists at most 100 posts at
 a time, so the portal asks it again, with `--until <day>`, for older ones;
 it cannot read past a day of more than 100. Each tool keeps its own sign-in
 and renews it under its own lock. The portal's lock covers only the

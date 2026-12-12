@@ -9,11 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use pk_cli_core::CliError;
 use serde_json::{json, Map, Value};
 
 use crate::kept::{self, Fault};
-use crate::platforms::{Cli, Problem};
+use crate::platforms::Cli;
 use crate::runner;
 use crate::store::now;
 
@@ -118,31 +117,59 @@ pub fn contest(doc: &Value, at: &str) -> Value {
     })
 }
 
+/// The fields without which a document says nothing: a tool that renamed
+/// them under the same schema would otherwise replace a good copy with
+/// dashes marked as just read.
+fn holds(key: &str, doc: &Value) -> bool {
+    match key {
+        "rewards" => doc.get("level").is_some_and(|v| !v.is_null()),
+        _ => doc.get("key").is_some() && doc.get("announcements").is_some_and(Value::is_array),
+    }
+}
+
 /// Read each part with the platform's tool (the caller holds its lock) and
-/// keep what was read, over the last copy. Returns one warning per part
-/// that could not be read, and the first problem when none could.
-pub fn read(cli: &Cli, data: &Path) -> Result<Vec<String>, CliError> {
+/// keep what was read over the last copy. Never fails the platform: each
+/// part that could not be read, and a copy that could not be kept, is one
+/// warning, and the last copy stays with its reading time.
+pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
     let platform = cli.cfg.name.clone();
+    let file = path(data, &platform);
+    let mut warnings = Vec::new();
     let mut doc = match kept(data, &platform) {
         Ok(Some(v)) => v,
-        Ok(None) | Err(Fault::Unusable(_)) => json!({"schema": SCHEMA}),
-        Err(Fault::Unread(why)) => return Ok(vec![format!("account: {why}")]),
+        Ok(None) => json!({"schema": SCHEMA}),
+        // A newer portal's copy, or a damaged one: moved aside, not lost.
+        Err(Fault::Unusable(why)) => {
+            let stamp = now().replace([':', '-'], "");
+            let aside = file.with_extension(format!("set-aside-{stamp}.json"));
+            if let Err(e) = std::fs::rename(&file, &aside) {
+                return vec![format!("account: {why}; it could not be set aside ({e}), so nothing was written over it")];
+            }
+            warnings.push(format!("account: {why}; set aside as {}", aside.display()));
+            json!({"schema": SCHEMA})
+        }
+        Err(Fault::Unread(why)) => return vec![format!("account: {why}")],
     };
-    let mut warnings = Vec::new();
-    let mut part =
-        |key: &str, got: Result<Value, Problem>, shape: fn(&Value, &str) -> Value| match got {
-            Ok(v) => doc[key] = shape(&v, &now()),
+    for (key, want, shape) in [
+        ("rewards", REWARDS, rewards as fn(&Value, &str) -> Value),
+        ("contest", CONTEST, contest),
+    ] {
+        match cli.pixoo_doc(key, want) {
+            Ok(v) if holds(key, &v) => doc[key] = shape(&v, &now()),
+            Ok(_) => warnings.push(format!(
+                "account {key}: the document holds none of the fields read; the last copy stays"
+            )),
             Err(p) => warnings.push(format!("account {key}: {}", p.detail)),
-        };
-    part("rewards", cli.pixoo_doc("rewards", REWARDS), rewards);
-    part("contest", cli.pixoo_doc("contest", CONTEST), contest);
-    let file = path(data, &platform);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| CliError::Other(format!("{}: {e}", dir.display())))?;
+        }
     }
-    kept::write(&file, &doc)?;
-    Ok(warnings)
+    let kept = file
+        .parent()
+        .map_or(Ok(()), crate::paths::ensure_private_dir)
+        .and_then(|()| kept::write(&file, &doc));
+    if let Err(e) = kept {
+        warnings.push(format!("account: not kept: {e}"));
+    }
+    warnings
 }
 
 #[cfg(test)]
@@ -186,6 +213,14 @@ mod tests {
         let c = contest(&json!({"schema": CONTEST, "key": null}), AT);
         assert_eq!(c["running"], false);
         assert!(c["entries"].is_null());
+    }
+
+    #[test]
+    fn a_document_without_its_fields_is_not_a_reading() {
+        assert!(holds("rewards", &json!({"level": 3})));
+        assert!(!holds("rewards", &json!({"lvl": 3})));
+        assert!(holds("contest", &json!({"key": null, "announcements": []})));
+        assert!(!holds("contest", &json!({"announcements": []})));
     }
 
     #[test]

@@ -416,7 +416,7 @@ fn one(
             // lock; a part that cannot be read is a warning, not a failure.
             let mut warnings = warnings;
             if Cli::lists_follows(p) {
-                warnings.extend(crate::account::read(&cli, &data)?);
+                warnings.extend(crate::account::read(&cli, &data));
             }
             if !opts.scheduled {
                 store.accept_binary(&p.name, &path_text, hash.as_deref())?;
@@ -721,6 +721,36 @@ esac"#,
         let kept = crate::account::kept(&data, "divoom").unwrap().unwrap();
         assert_eq!(kept["rewards"]["level"], 4);
         assert!(kept.get("contest").is_none(), "never read, so absent");
+
+        // A newer portal's copy is set aside, not written over.
+        let file = data.join("account/divoom.json");
+        std::fs::write(&file, r#"{"schema":"creator-portal-account/v2"}"#).unwrap();
+        let again = Options {
+            again: true,
+            ..opts
+        };
+        let r = run(&cfg, &mut store, &again).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert!(r.platforms[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("set aside")));
+        let aside: Vec<_> = std::fs::read_dir(data.join("account"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.contains("set-aside"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+
+        // A copy that cannot be kept is a warning; the platform's read stands.
+        std::fs::remove_dir_all(data.join("account")).unwrap();
+        std::fs::write(data.join("account"), "not a folder").unwrap();
+        let r = run(&cfg, &mut store, &again).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+        assert!(r.platforms[0]
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("account: ")));
     }
 
     #[test]
