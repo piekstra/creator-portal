@@ -4,12 +4,14 @@
 //! A scheduled run (launchd, nobody at the screen) never raises a dialog.
 //! It does not call a platform that is held for a person. When the CLI's
 //! binary changed since a person last let it run, it first asks that build
-//! `auth key --no-dialog --json`, which reads the tool's key with the
-//! keychain's dialogs turned off: a key read with grant `always` means the
-//! build reads without asking, and the run accepts it. Otherwise (a key that
-//! would need a dialog, or a tool with no such command) it holds the
-//! platform, as it does when a call ran out of time (most likely waiting on
-//! a dialog). A run at the screen (`snapshot`, the portal's refresh button)
+//! `auth key --no-dialog --json` (with the platform's profile), which reads
+//! the tool's key with the keychain's dialogs turned off: a key read with
+//! grant `always` means the build reads without asking, and the run accepts
+//! it. Otherwise (a key that would need a dialog, or a tool with no such
+//! command) it holds the platform, as it does when a call ran out of time
+//! (most likely waiting on a dialog). A tool that refuses the profile there
+//! is not held: the state is `profile`, and the next run that is due asks
+//! again. A run at the screen (`snapshot`, the portal's refresh button)
 //! accepts the binary it finds and lifts the hold once the platform answers.
 //!
 //! A scheduled run that stops reading a platform, or reads one again,
@@ -25,6 +27,7 @@ use serde_json::Value;
 use crate::config::{Config, PlatformCfg};
 use crate::extra::{Pace, Turn};
 use crate::platforms::{Cli, Problem};
+use crate::profile;
 use crate::runner::{self, PlatformLock};
 use crate::store::{hour_of, now, RunRecord, Store};
 
@@ -46,17 +49,49 @@ const KEY_CHECK_TIMEOUT: Duration = if cfg!(test) {
 /// stand-in tools are unsigned scripts.
 const NEED_SIGNATURE: bool = cfg!(target_os = "macos") && !cfg!(test);
 
+/// Why a build's key check did not let a scheduled run accept it.
+#[derive(Debug, Clone, PartialEq)]
+enum KeyFault {
+    /// Its key may need a dialog, or it did not say.
+    Unsure(String),
+    /// It refused the profile, before it read any key.
+    Profile(runner::Outcome),
+}
+
+impl<S: Into<String>> From<S> for KeyFault {
+    fn from(why: S) -> Self {
+        KeyFault::Unsure(why.into())
+    }
+}
+
+/// What each build's key check said, by build and profile.
+type KeyChecks = HashMap<String, Result<(), KeyFault>>;
+
+/// What a person allows by reading a platform at the screen: the binary,
+/// and the profile it was given, since another may read another keychain
+/// item.
+fn approved_as(path: &str, p: &PlatformCfg) -> String {
+    match &p.profile {
+        Some(name) => format!("{path} --profile {name}"),
+        None => path.to_string(),
+    }
+}
+
 /// Whether the build at `path` reads its key with no dialog:
 /// `<tool> auth key --no-dialog --json` (`auth-key/v1`), which cannot raise
-/// one. Yes only for a key read with grant `always` by this very build: its
-/// code signature `hash`, which the answer's own must equal (when
+/// one, with `profile` (`--profile <NAME>`, or nothing). Yes only for a key
+/// read with grant `always` by this very build: its code signature `hash`, which the answer's own must equal (when
 /// `need_signature`, both must be known). Otherwise why not.
 fn key_reads_quietly(
     path: &std::path::Path,
+    profile: &[String],
     hash: Option<&str>,
     need_signature: bool,
-) -> Result<(), String> {
-    let args = ["auth", "key", "--no-dialog", "--json"].map(String::from);
+) -> Result<(), KeyFault> {
+    let mut args = ["auth", "key", "--no-dialog", "--json"]
+        .map(String::from)
+        .to_vec();
+    args.extend_from_slice(profile);
     match runner::run_raw(path, &args, KEY_CHECK_TIMEOUT) {
         runner::Raw::Exited {
             code,
@@ -67,6 +102,10 @@ fn key_reads_quietly(
                 .ok()
                 .filter(|d| d["schema"] == "auth-key/v1");
             let Some(doc) = doc else {
+                let o = runner::outcome(code, &stdout, &stderr);
+                if o.refused_profile() {
+                    return Err(KeyFault::Profile(o));
+                }
                 let said = stderr
                     .lines()
                     .rev()
@@ -76,14 +115,16 @@ fn key_reads_quietly(
                 let code = code.map_or("on a signal".into(), |c| c.to_string());
                 return Err(format!(
                     "it gave no `auth key --no-dialog` answer (exit {code}{said})"
-                ));
+                )
+                .into());
             };
             let ran = doc.pointer("/signing/cdhash").and_then(Value::as_str);
             match (ran, hash) {
                 (Some(ran), Some(found)) if !ran.eq_ignore_ascii_case(found) => {
                     return Err(format!(
                         "the build that answered ({ran}) is not the one found ({found})"
-                    ));
+                    )
+                    .into());
                 }
                 (Some(_), Some(_)) => {}
                 (None, _) if need_signature => {
@@ -100,11 +141,11 @@ fn key_reads_quietly(
             }
             if always {
                 let code = code.map_or("on a signal".into(), |c| c.to_string());
-                return Err(format!(
-                    "its key check exited {code} though it reported a read"
-                ));
+                return Err(
+                    format!("its key check exited {code} though it reported a read").into(),
+                );
             }
-            Err(match doc["outcome"].as_str().unwrap_or("") {
+            let why: String = match doc["outcome"].as_str().unwrap_or("") {
                 "needs_dialog" => "reading its key would need a dialog".into(),
                 "absent" => "it has no key stored".into(),
                 "read" => format!(
@@ -112,13 +153,14 @@ fn key_reads_quietly(
                     doc["grant"].as_str().unwrap_or("unknown")
                 ),
                 other => format!("its key check ended `{other}`"),
-            })
+            };
+            Err(why.into())
         }
         runner::Raw::TimedOut(d) => {
-            Err(format!("its key check gave no answer in {} s", d.as_secs()))
+            Err(format!("its key check gave no answer in {} s", d.as_secs()).into())
         }
-        runner::Raw::Missing(p) => Err(format!("{p} is not installed")),
-        runner::Raw::CouldNotStart(e) => Err(format!("its key check could not start: {e}")),
+        runner::Raw::Missing(p) => Err(format!("{p} is not installed").into()),
+        runner::Raw::CouldNotStart(e) => Err(format!("its key check could not start: {e}").into()),
     }
 }
 
@@ -128,7 +170,8 @@ pub struct PlatformResult {
     /// `ok`, `skipped` (this hour is already stored, or a scheduled run that
     /// is not this platform's turn), `held`, `blocked` (the platform has
     /// blocked the app), `signin`, `missing`, `unavailable`, `busy`,
-    /// `timeout`, `failed`.
+    /// `timeout`, `failed`, `profile` (its tool wants another `--profile`),
+    /// `account` (the profile is not the account stored; nothing was kept).
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -187,7 +230,7 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
     let mut blocked: HashMap<String, String> = HashMap::new();
     // By build, what its key check said: one build reads several platforms,
     // and once asked is enough for a run.
-    let mut keys: HashMap<String, Result<(), String>> = HashMap::new();
+    let mut keys = KeyChecks::new();
     for p in cfg.platforms() {
         if !opts.only.is_empty() && !opts.only.contains(&p.name) {
             continue;
@@ -268,7 +311,7 @@ fn one(
     hour: &str,
     opts: &Options,
     blocked: Option<&str>,
-    keys: &mut HashMap<String, Result<(), String>>,
+    keys: &mut KeyChecks,
 ) -> Result<PlatformResult, CliError> {
     let started = now();
     let record = |store: &Store, r: &PlatformResult| -> Result<(), CliError> {
@@ -351,7 +394,7 @@ fn one(
         record(store, &r)?;
         return Ok(r);
     };
-    let path_text = path.display().to_string();
+    let path_text = approved_as(&path.display().to_string(), p);
     let hash = runner::cdhash(&path);
     let accepted = store.accepted_binary(&p.name)?;
     // A binary never run here counts as changed: its first keychain read
@@ -365,8 +408,12 @@ fn one(
         let build = format!("{path_text}\n{}", hash.as_deref().unwrap_or(""));
         let quiet = keys
             .entry(build)
-            .or_insert_with(|| key_reads_quietly(&path, hash.as_deref(), NEED_SIGNATURE))
+            .or_insert_with(|| {
+                key_reads_quietly(&path, &p.profile_args(), hash.as_deref(), NEED_SIGNATURE)
+            })
             .clone();
+        let with = p.profile.as_ref();
+        let with = with.map_or(String::new(), |n| format!(" with the profile `{n}`"));
         match quiet {
             Ok(()) => {
                 store.accept_binary(&p.name, &path_text, hash.as_deref())?;
@@ -375,9 +422,19 @@ fn one(
                     p.program
                 ));
             }
-            Err(why) => {
+            // Nothing a dialog could mend, so no hold: the next run asks
+            // again, with the profile set by then.
+            Err(KeyFault::Profile(o)) => {
+                let what = format!("{} auth key", p.program);
+                let named = p.profile.as_ref();
+                let problem = profile::refused(&p.name, &p.program, named, &what, &o);
+                let r = result(&p.name, problem.state, Some(problem.detail));
+                record(store, &r)?;
+                return Ok(r);
+            }
+            Err(KeyFault::Unsure(why)) => {
                 let reason = format!(
-                    "{} is a build that has not run here at the screen yet, and {why}; its keychain may ask for permission. \
+                    "{}{with} is a build that has not run here at the screen yet, and {why}; its keychain may ask for permission. \
                      Run `creator-portal snapshot` or press Refresh in the portal while at the screen",
                     p.program
                 );
@@ -420,6 +477,7 @@ fn one(
         let mut accounts = cli.accounts()?;
         let (posts, more, warnings) = cli.posts(cfg.post_limit())?;
         accounts.extend(more);
+        profile::same_account(p, store, &accounts, &posts)?;
         Ok((cli, (posts, accounts, warnings)))
     })();
 
@@ -466,6 +524,7 @@ fn one(
         match Pace::begin(&data, &p.name, hour, opts.again) {
             Turn::Later(why) => r.warnings.extend(why),
             Turn::Now(mut pace) => {
+                pace.watch(profile::Watch::new(&cli));
                 crate::account::read(&cli, &data, &mut pace);
                 if cfg.phone_people {
                     crate::people::snapshot_read(&cli, &posts, &data, &mut pace);
@@ -509,6 +568,7 @@ mod tests {
             args: vec![],
             legacy: None,
             disabled: false,
+            profile: None,
         }
     }
 
@@ -1121,11 +1181,17 @@ fi
         let answer = |name: &str, doc: &str, code: i32| {
             fake_cli(d.path(), name, &format!("echo '{doc}'\nexit {code}"))
         };
+        let quiet = |path: &Path, hash: Option<&str>, need: bool| {
+            key_reads_quietly(path, &[], hash, need).map_err(|e| match e {
+                KeyFault::Unsure(why) => why,
+                KeyFault::Profile(o) => panic!("{}", o.describe()),
+            })
+        };
         let always = r#"{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always","signing":{"kind":"certificate","cdhash":"aaa"}}"#;
         let same = answer("same", always, 0);
-        assert_eq!(key_reads_quietly(&same, Some("aaa"), true), Ok(()));
-        assert_eq!(key_reads_quietly(&same, Some("AAA"), true), Ok(()));
-        let other = key_reads_quietly(&same, Some("bbb"), false).unwrap_err();
+        assert_eq!(quiet(&same, Some("aaa"), true), Ok(()));
+        assert_eq!(quiet(&same, Some("AAA"), true), Ok(()));
+        let other = quiet(&same, Some("bbb"), false).unwrap_err();
         assert!(other.contains("is not the one found"), "{other}");
         let absent = answer(
             "absent",
@@ -1133,16 +1199,16 @@ fi
             0,
         );
         assert_eq!(
-            key_reads_quietly(&absent, None, false).unwrap_err(),
+            quiet(&absent, None, false).unwrap_err(),
             "it has no key stored"
         );
         let other_doc = answer("other", r#"{"schema":"auth-status/v1"}"#, 0);
-        assert!(key_reads_quietly(&other_doc, None, false)
+        assert!(quiet(&other_doc, None, false)
             .unwrap_err()
             .starts_with("it gave no `auth key --no-dialog` answer"));
         // Where signatures are known, both sides must name the build.
         assert_eq!(
-            key_reads_quietly(&same, None, true).unwrap_err(),
+            quiet(&same, None, true).unwrap_err(),
             "its code signature could not be read here"
         );
         let unnamed = answer(
@@ -1150,15 +1216,15 @@ fi
             r#"{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always"}"#,
             0,
         );
-        assert_eq!(key_reads_quietly(&unnamed, None, false), Ok(()));
+        assert_eq!(quiet(&unnamed, None, false), Ok(()));
         assert_eq!(
-            key_reads_quietly(&unnamed, Some("aaa"), true).unwrap_err(),
+            quiet(&unnamed, Some("aaa"), true).unwrap_err(),
             "its key check did not say which build answered"
         );
         // A read reported by a check that then failed is not taken.
         let failed = answer("failed", always, 1);
         assert_eq!(
-            key_reads_quietly(&failed, Some("aaa"), true).unwrap_err(),
+            quiet(&failed, Some("aaa"), true).unwrap_err(),
             "its key check exited 1 though it reported a read"
         );
     }
@@ -1624,5 +1690,379 @@ printf '%s %s|%s\n=====\n' "$1" "$2" "$last" >> "$0.sent""#,
         );
         assert!(m.contains("\nyoutube: Failed ("), "{m}");
         assert!(run(&other, &mut store, &scheduled).unwrap().alert.is_none());
+    }
+
+    /// A tool that requires `--profile`, whose profiles `work` and `home`
+    /// are two invented accounts (`tests/fixtures/profiled`).
+    fn profiled(dir: &Path) -> PathBuf {
+        let tool = dir.join("pixoo");
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/profiled/cli.sh"
+        );
+        std::os::unix::fs::symlink(script, &tool).unwrap();
+        // One account each: its id, its post, its number of followers.
+        for (name, n, people) in [("work", 1, "900071"), ("home", 2, "")] {
+            let follower = match people {
+                "" => String::new(),
+                id => format!(r#"{{"user_id":{id},"name":"Follower A","followed_back":true}}"#),
+            };
+            let body = format!(
+                r#"case "$1 $2" in
+  "auth key") echo '{{"schema":"auth-key/v1","read":true,"outcome":"read","grant":"always"}}' ;;
+  "community accounts") echo '{{"schema":"account-list/v1","items":[{{"platform":"divoom","id":"dummy{n}","name":"Example Studio","followers":{n},"following":null,"posts":1}}]}}' ;;
+  "community posts") echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"90000{n}","views":7,"likes":1,"comments":0,"shares":null,"saves":null}}]}}' ;;
+  "community rewards") echo '{{"schema":"pixoo-community-rewards/v1","level":{n},"missions":[]}}' ;;
+  "community contest") echo '{{"schema":"pixoo-community-contest/v1","key":null,"announcements":[]}}' ;;
+  "community followers") echo '{{"schema":"pixoo-community-followers/v1","followers":[{follower}],"truncated":false}}' ;;
+  "community following") echo '{{"schema":"pixoo-community-following/v1","following":[],"truncated":false}}' ;;
+  "community messages") echo '{{"schema":"pixoo-community-messages/v1","total":0,"truncated":false,"threads":[]}}' ;;
+  *) echo "{{\"error\":{{\"code\":\"usage\",\"message\":\"unknown command $*\"}}}}"; exit 2 ;;
+esac"#
+            );
+            std::fs::write(dir.join(format!("tool-{name}")), body).unwrap();
+        }
+        tool
+    }
+
+    fn calls(dir: &Path) -> Vec<String> {
+        let all = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join("calls"));
+        all.lines().map(String::from).collect()
+    }
+
+    fn opts(scheduled: bool) -> Options {
+        Options {
+            scheduled,
+            again: true,
+            only: vec![],
+        }
+    }
+
+    #[test]
+    fn a_tool_that_wants_a_profile_is_told_once_held_back_by_nothing_and_read_once_it_is_set() {
+        let d = tempfile::tempdir().unwrap();
+        let tool = profiled(d.path());
+        let notify = fake_cli(
+            d.path(),
+            "notify",
+            r#"for a; do last=$a; done
+printf '%s\n=====\n' "$last" >> "$0.sent""#,
+        );
+        let sent = || {
+            std::fs::read_to_string(format!("{}.sent", notify.display()))
+                .unwrap_or_default()
+                .matches("=====")
+                .count()
+        };
+        let mut cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &tool)
+            }]),
+            phone_people: true,
+            phone_messages: true,
+            ..Config::default()
+        };
+        cfg.set("alert_command", &notify.display().to_string())
+            .unwrap();
+        cfg.set("read_every", "divoom=6").unwrap();
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        crate::alert::send_now(&cfg, &store, "a test").unwrap();
+        let every_hour = Options {
+            again: false,
+            ..opts(true)
+        };
+
+        // A new build that wants a profile: its key check says so. No hold,
+        // since the owner's command mends it, and told once.
+        for run_n in 0..3 {
+            let r = run(&cfg, &mut store, &every_hour).unwrap();
+            let p = &r.platforms[0];
+            assert_eq!(p.state, "profile", "run {run_n}: {:?}", p.detail);
+            let said = p.detail.as_deref().unwrap();
+            assert!(
+                said.contains("run `creator-portal config set profile.divoom <NAME>`"),
+                "{said}"
+            );
+            assert_eq!(calls(d.path()), ["auth key --no-dialog --json"]);
+            assert!(store.hold("divoom").unwrap().is_none());
+        }
+        assert_eq!(sent(), 2, "the test, then one alert for three runs");
+
+        // At the screen: the same words, and no read beyond the refusal.
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "profile");
+        assert_eq!(
+            calls(d.path()),
+            ["info --json", "community accounts list --json"]
+        );
+        // A build that had been let in, its profile since gone.
+        cfg.set("profile.divoom", "gone").unwrap();
+        let with = format!("{} --profile gone", tool.display());
+        let hash = runner::cdhash(&tool);
+        store
+            .accept_binary("divoom", &with, hash.as_deref())
+            .unwrap();
+        let r = run(&cfg, &mut store, &every_hour).unwrap();
+        assert_eq!(r.platforms[0].state, "profile");
+        assert!(r.platforms[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("refused the profile `gone`"));
+        assert_eq!(sent(), 2);
+        assert!(crate::extra::status(&data, "divoom", &r.hour).is_null());
+        calls(d.path());
+
+        // Set: the next scheduled run reads it, though it is read every six
+        // hours, and gives the profile to every command but `info`.
+        cfg.set("profile.divoom", "work").unwrap();
+        let r = run(&cfg, &mut store, &every_hour).unwrap();
+        assert_eq!(r.platforms[0].state, "ok", "{:?}", r.platforms[0]);
+        assert!(
+            r.platforms[0].warnings.is_empty(),
+            "{:?}",
+            r.platforms[0].warnings
+        );
+        assert_eq!(
+            calls(d.path()),
+            [
+                "auth key --no-dialog --json --profile work",
+                "info --json",
+                "community accounts list --json --profile work",
+                "community posts list --json --profile work --limit 200",
+                "community rewards --json --profile work",
+                "community contest --json --profile work",
+                "community followers --json --profile work",
+                "community following --json --profile work",
+                "community messages --json --profile work --limit 10",
+            ]
+        );
+        assert_eq!(sent(), 3, "reads again, told once");
+        let cost = crate::extra::status(&data, "divoom", &r.hour);
+        assert_eq!(cost["every_hours"], 1, "no refusal, so no longer wait");
+        let st = crate::views::status(&cfg, &store).unwrap();
+        assert_eq!(st[0].profile.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn another_account_s_profile_changes_nothing_that_is_stored() {
+        let d = tempfile::tempdir().unwrap();
+        let tool = profiled(d.path());
+        let mut cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &tool)
+            }]),
+            phone_people: true,
+            ..Config::default()
+        };
+        cfg.set("profile.divoom", "work").unwrap();
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok", "{:?}", r.platforms[0]);
+        // Every table of what was read, and every kept file.
+        let held = |store: &Store| {
+            let count = |t: &str| -> i64 {
+                let q = format!("SELECT COUNT(*) FROM {t}");
+                store.conn.query_row(&q, [], |r| r.get(0)).unwrap()
+            };
+            let files: Vec<String> = ["people", "account", "extra"]
+                .iter()
+                .map(|f| std::fs::read_to_string(data.join(f).join("divoom.json")).unwrap())
+                .collect();
+            (
+                ["posts", "counts", "accounts", "account_counts"].map(count),
+                files,
+            )
+        };
+        let before = held(&store);
+        assert!(before.1[0].contains("Follower A"));
+        calls(d.path());
+
+        cfg.set("profile.divoom", "home").unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "account", "{:?}", r.platforms[0]);
+        assert_eq!(
+            calls(d.path()),
+            [
+                "info --json",
+                "community accounts list --json --profile home",
+                "community posts list --json --profile home --limit 200",
+            ],
+            "its people are not read"
+        );
+        // Nor when asked for them alone: no follower is taken for gone.
+        for what in [
+            crate::people::What::Followers,
+            crate::people::What::Comments,
+        ] {
+            let r = crate::people::refresh(&cfg, &[], &data, "divoom", what);
+            assert!(
+                r.problems[0].contains("neither the account nor any post"),
+                "{:?}",
+                r.problems
+            );
+            assert!(calls(d.path()).iter().all(|c| !c.contains("follow")));
+        }
+        let inbox = crate::inbox::read(&cfg, &data, &[]);
+        assert_eq!(inbox.platforms[0].state, "account");
+        assert_eq!(held(&store), before);
+
+        // The same name, signed in to the other account since it was last
+        // found right: the name alone is not trusted.
+        cfg.set("profile.divoom", "work").unwrap();
+        let tool_of = |name: &str| d.path().join(format!("tool-{name}"));
+        let right = std::fs::read(tool_of("work")).unwrap();
+        std::fs::copy(tool_of("home"), tool_of("work")).unwrap();
+        for what in [
+            crate::people::What::Followers,
+            crate::people::What::Comments,
+        ] {
+            let r = crate::people::refresh(&cfg, &[], &data, "divoom", what);
+            assert!(
+                r.problems[0].contains("neither the account nor any post"),
+                "{:?}",
+                r.problems
+            );
+        }
+        let one = crate::people::read_thread(&cfg, &data, "divoom", "900001");
+        assert_eq!(one.unwrap_err().state, "account");
+        let inbox = crate::inbox::read(&cfg, &data, &[]);
+        assert_eq!(inbox.platforms[0].state, "account");
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "account");
+        // Signed in to it while the snapshot's later reads were going on.
+        let cli = Cli::probe(&cfg.platform("divoom").unwrap()).unwrap();
+        let Turn::Now(mut pace) = Pace::begin(&data, "divoom", "2099-01-01T00:00:00Z", true) else {
+            panic!("its turn");
+        };
+        pace.watch(profile::Watch::every_call(&cli));
+        crate::people::snapshot_read(&cli, &[], &data, &mut pace);
+        crate::account::read(&cli, &data, &mut pace);
+        let (warnings, told) = pace.finish();
+        assert!(warnings[0].contains("neither the account"), "{warnings:?}");
+        assert!(told.is_none(), "no refusal by Divoom, so no longer wait");
+        assert!(calls(d.path())
+            .iter()
+            .all(|c| !c.contains("follow") && !c.contains("rewards") && !c.contains("comments")));
+        let now = held(&store);
+        assert_eq!((&now.0, &now.1[..2]), (&before.0, &before.1[..2]));
+        std::fs::write(tool_of("work"), right).unwrap();
+
+        // The right one again: the history goes on.
+        cfg.set("profile.divoom", "work").unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
+    }
+
+    /// `work` is signed in to another account while a person's refresh of the
+    /// people is under way: what was not read yet stays as it was kept.
+    #[test]
+    fn an_account_that_changes_partway_through_a_refresh_stops_it() {
+        let d = tempfile::tempdir().unwrap();
+        let tool = profiled(d.path());
+        let account = |n: u32| {
+            format!(
+                r#"next() {{ [ ! -f "$0.after-$1" ] || mv "$0.after-$1" "$0"; }}
+case "$1 $2" in
+  "community accounts") echo '{{"schema":"account-list/v1","items":[{{"platform":"divoom","id":"dummy{n}","name":"Example Studio","followers":1,"following":null,"posts":2}}]}}' ;;
+  "community posts") echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"90000{n}","views":7,"likes":1,"comments":1,"shares":null,"saves":null}},{{"platform":"divoom","id":"91000{n}","views":7,"likes":1,"comments":1,"shares":null,"saves":null}}]}}' ;;
+  "community followers") echo '{{"schema":"pixoo-community-followers/v1","followers":[{{"user_id":90007{n},"name":"Follower {n}","followed_back":true}}],"truncated":false}}'; next followers ;;
+  "community following") echo '{{"schema":"pixoo-community-following/v1","following":[{{"user_id":90007{n},"name":"Follower {n}","follows_back":true}}],"truncated":false}}' ;;
+  "community comments") echo '{{"schema":"comment-list/v1","items":[]}}'; next comments ;;
+  *) exit 5 ;;
+esac"#
+            )
+        };
+        let work = d.path().join("tool-work");
+        std::fs::write(&work, account(1)).unwrap();
+        let mut cfg = Config {
+            platforms: Some(vec![PlatformCfg {
+                prefix: vec!["community".into()],
+                ..platform("divoom", &tool)
+            }]),
+            ..Config::default()
+        };
+        cfg.set("profile.divoom", "work").unwrap();
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok", "{:?}", r.platforms[0]);
+        let records = crate::views::records(&cfg, &store).unwrap();
+        let posts = crate::views::posts(&store, &records).unwrap();
+        let kept = || -> Value {
+            let file = data.join("people").join("divoom.json");
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+        };
+        let asked = |what: &str| calls(d.path()).iter().filter(|c| c.contains(what)).count();
+        let people = |what| crate::people::refresh(&cfg, &posts, &data, "divoom", what);
+        use crate::people::What;
+        for what in [What::Followers, What::Comments] {
+            let r = people(what);
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+        }
+        let before = kept();
+        assert_eq!(before["threads"].as_object().unwrap().len(), 2);
+        calls(d.path());
+
+        // After the followers: the list of those followed is not asked for.
+        std::fs::write(d.path().join("tool-work.after-followers"), account(2)).unwrap();
+        let r = people(What::Followers);
+        assert_eq!((r.followers, r.following), (Some(1), None));
+        assert!(r.problems[0].contains("neither the account"), "{r:?}");
+        assert_eq!(asked("community following"), 0);
+        assert_eq!(kept()["following"], before["following"]);
+
+        // After the first thread: the second is not asked for.
+        std::fs::write(&work, account(1)).unwrap();
+        std::fs::write(d.path().join("tool-work.after-comments"), account(2)).unwrap();
+        let cli = Cli::probe(&cfg.platform("divoom").unwrap()).unwrap();
+        let mut r = crate::people::Refreshed {
+            platform: "divoom".into(),
+            ..Default::default()
+        };
+        let watch = profile::Watch::every_call(&cli);
+        crate::people::read_every_thread(&cli, &posts, &data, watch, &mut r);
+        assert_eq!(r.posts, Some((1, 2)));
+        assert!(r.problems[0].contains("neither the account"), "{r:?}");
+        assert_eq!(asked("community comments list"), 1);
+        let (now, was) = (kept(), &before);
+        let same = |id: &str| now["threads"][id] == was["threads"][id];
+        assert!(same("900001") || same("910001"), "one is as it was");
+    }
+
+    #[test]
+    fn an_old_tool_given_a_profile_says_to_update_it_or_clear_the_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let yt = fake_cli(
+            d.path(),
+            "yt",
+            &format!(
+                r#"case " $* " in *" --profile "*)
+  printf "error: unexpected argument '--profile' found\n\nUsage: yt\n\nFor more information, try '--help'.\n" >&2; exit 2 ;;
+esac
+{SOCIAL}"#
+            ),
+        );
+        let mut cfg = Config {
+            platforms: Some(vec![platform("youtube", &yt)]),
+            ..Config::default()
+        };
+        let mut store = Store::open(&d.path().join("data")).unwrap();
+        cfg.set("profile.youtube", "work").unwrap();
+        for scheduled in [true, false] {
+            let r = run(&cfg, &mut store, &opts(scheduled)).unwrap();
+            assert_eq!(r.platforms[0].state, "profile");
+            let said = r.platforms[0].detail.as_deref().unwrap();
+            assert!(said.contains("takes no --profile"), "{said}");
+            assert!(said.contains("config set profile.youtube \"\""), "{said}");
+        }
+        cfg.set("profile.youtube", "").unwrap();
+        let r = run(&cfg, &mut store, &opts(false)).unwrap();
+        assert_eq!(r.platforms[0].state, "ok");
     }
 }

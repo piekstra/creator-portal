@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::PlatformCfg;
+use crate::profile;
 use crate::runner::{self, Outcome};
 
 pub const INFO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,7 +58,10 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Problem {
     /// `blocked` (the platform has blocked the app), `signin`, `missing`,
-    /// `unavailable`, `busy`, `timeout`, `failed`.
+    /// `unavailable`, `busy`, `timeout`, `failed`, `profile` (the tool
+    /// wants another `--profile`), `account` (the profile is not known to be
+    /// the account stored), `never` (no snapshot is stored yet to tell whose
+    /// account the profile is).
     pub state: &'static str,
     pub detail: String,
     /// The platform itself failed the call, or did not answer in time, as
@@ -113,7 +117,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Find the program and read its `info`.
+    /// Find the program and read its `info`, which takes no profile.
     pub fn probe(cfg: &PlatformCfg) -> Result<Cli, Problem> {
         let path = runner::resolve(&cfg.program)
             .ok_or_else(|| Problem::new("missing", format!("{} is not installed", cfg.program)))?;
@@ -165,6 +169,15 @@ impl Cli {
         )
     }
 
+    /// Why a call was not answered, and what to run when it was the profile.
+    fn problem(&self, what: &str, o: &Outcome) -> Problem {
+        if !o.refused_profile() {
+            return Problem::from_outcome(what, o);
+        }
+        let cfg = &self.cfg;
+        profile::refused(&cfg.name, &cfg.program, cfg.profile.as_ref(), what, o)
+    }
+
     fn read<T: DeserializeOwned>(
         &self,
         command: &[&str],
@@ -177,7 +190,7 @@ impl Cli {
             Outcome::Ok(v) => {
                 parse(&v, want).map_err(|e| Problem::new("unavailable", format!("{what}: {e}")))
             }
-            o => Err(Problem::from_outcome(&what, &o)),
+            o => Err(self.problem(&what, &o)),
         }
     }
 
@@ -197,8 +210,8 @@ impl Cli {
                             .filter(|a| a.platform == self.cfg.name)
                             .collect())
                     }
-                    Outcome::Failed { code: 2, .. } => Ok(Vec::new()),
-                    o => Err(Problem::from_outcome(&what, &o)),
+                    o @ Outcome::Failed { code: 2, .. } if !o.refused_profile() => Ok(Vec::new()),
+                    o => Err(self.problem(&what, &o)),
                 }
             }
             Mode::PixooCommunity => Ok(Vec::new()),
@@ -221,7 +234,7 @@ impl Cli {
                 match self.call(&["posts"], &[], &[], READ_TIMEOUT) {
                     Outcome::Ok(v) => pixoo_posts(&v, &self.cfg.name)
                         .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
-                    o => Err(Problem::from_outcome(&what, &o)),
+                    o => Err(self.problem(&what, &o)),
                 }
             }
         }
@@ -332,7 +345,7 @@ impl Cli {
                 match self.call(&["unanswered"], &[], &[], READ_TIMEOUT) {
                     Outcome::Ok(v) => pixoo_unanswered(&v, &self.cfg.name)
                         .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
-                    o => Err(Problem::from_outcome(&what, &o)),
+                    o => Err(self.problem(&what, &o)),
                 }
             }
         }
@@ -378,7 +391,7 @@ impl Cli {
         match self.call(&[command], &[], &[], READ_TIMEOUT) {
             Outcome::Ok(v) => pixoo_follows(&v, which)
                 .map_err(|e| Problem::new("unavailable", format!("{what}: {e}"))),
-            o => Err(Problem::from_outcome(&what, &o)),
+            o => Err(self.problem(&what, &o)),
         }
     }
 
@@ -395,7 +408,7 @@ impl Cli {
                     v.get("schema").unwrap_or(&Value::Null)
                 ),
             )),
-            o => Err(Problem::from_outcome(&what, &o)),
+            o => Err(self.problem(&what, &o)),
         }
     }
 

@@ -22,6 +22,7 @@ use crate::extra::Pace;
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::{Cli, Follow, FollowRow, Problem};
+use crate::profile::{self, Watch};
 use crate::runner::{self, FileLock, PlatformLock};
 use crate::store;
 use crate::views::PostRow;
@@ -265,6 +266,7 @@ pub fn read_thread(
 ) -> Result<Thread, Problem> {
     let _lock = lock(data, platform, LOCK_WAIT)?;
     let cli = open(cfg, platform)?;
+    profile::check(&cli, data)?;
     let (thread, _) = fetch(&cli, data, platform, post_id, Unusable::Stays, None)?;
     Ok(thread)
 }
@@ -651,6 +653,7 @@ pub fn refresh(
     };
     let opened = lock(data, platform, LOCK_WAIT).and_then(|_lock| {
         let cli = open(cfg, platform)?;
+        profile::check(&cli, data)?;
         prune(data, platform, &on_platform(posts, platform))?;
         Ok(cli)
     });
@@ -662,13 +665,20 @@ pub fn refresh(
         }
     };
     match what {
-        What::Comments => read_every_thread(&cli, posts, data, &mut r),
+        What::Comments => read_every_thread(&cli, posts, data, Watch::new(&cli), &mut r),
         What::Followers => read_follows(&cli, data, &mut r),
     }
     r
 }
 
-fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshed) {
+/// `account`: the check made as the read began, so it can be made again.
+pub(crate) fn read_every_thread(
+    cli: &Cli,
+    posts: &[PostRow],
+    data: &Path,
+    mut account: Watch,
+    r: &mut Refreshed,
+) {
     let platform = r.platform.clone();
     let mut wanted: Vec<&PostRow> = posts
         .iter()
@@ -678,8 +688,10 @@ fn read_every_thread(cli: &Cli, posts: &[PostRow], data: &Path, r: &mut Refreshe
     wanted.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     let (mut read, mut in_a_row) = (0, 0);
     for p in &wanted {
-        let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| fetch(cli, data, &platform, &p.id, Unusable::SetAside, None));
+        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
+            account.check(data)?;
+            fetch(cli, data, &platform, &p.id, Unusable::SetAside, None)
+        });
         match got {
             Ok((_, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -711,8 +723,10 @@ fn read_follows(cli: &Cli, data: &Path, r: &mut Refreshed) {
     }
     let platform = r.platform.clone();
     for which in [Follow::Followers, Follow::Following] {
-        let got = lock(data, &platform, LOCK_WAIT)
-            .and_then(|_lock| follow_once(cli, data, &platform, which));
+        let got = lock(data, &platform, LOCK_WAIT).and_then(|_lock| {
+            profile::check(cli, data)?;
+            follow_once(cli, data, &platform, which)
+        });
         match got {
             Ok((n, aside)) => {
                 r.set_aside = r.set_aside.take().or(aside);
@@ -1011,6 +1025,7 @@ mod tests {
             args: vec![],
             legacy: None,
             disabled: false,
+            profile: None,
         })
         .unwrap()
     }

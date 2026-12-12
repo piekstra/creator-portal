@@ -137,7 +137,7 @@ function drawNav() {
     ...M.platforms.map((p) =>
       h(
         "li",
-        { title: [p.detail, p.last_ok && `last good read ${when(p.last_ok)}`, p.mode && `mode: ${p.mode}`].filter(Boolean).join("\n") || undefined },
+        { title: [p.detail, p.last_ok && `last good read ${when(p.last_ok)}`, p.mode && `mode: ${p.mode}`, p.profile && `profile: ${p.profile}`].filter(Boolean).join("\n") || undefined },
         swatch(p.platform),
         h("span", { class: "pname" }, pname(p.platform)),
         h("span", { class: "pstate" }, stateBadge(p.state, p.detail)),

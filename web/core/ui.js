@@ -285,7 +285,7 @@ export function linkAllButton(m, reload, { label } = {}) {
 
 // ---- replies -------------------------------------------------------------------
 
-const WHY = { answered: "Already answered: ", busy: "Busy: ", signin: "Sign-in needs renewing: ", blocked: "App blocked: ", expired: "", gone: "", ours: "" };
+const WHY = { answered: "Already answered: ", busy: "Busy: ", signin: "Sign-in needs renewing: ", blocked: "App blocked: ", profile: "", account: "", never: "", expired: "", gone: "", ours: "" };
 
 /**
  * Reply to a comment: write, preview (the platform tool's own dry run, after

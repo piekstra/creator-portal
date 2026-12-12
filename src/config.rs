@@ -3,6 +3,7 @@
 //! publish ledger, its watcher) comes from here, by path; the code knows
 //! only platforms and the `social/v1` profile.
 
+use pk_cli_config::profile::ProfileName;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
@@ -31,9 +32,19 @@ pub struct PlatformCfg {
     /// Leave the platform out of snapshots and the inbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// The account the tool acts on, given to it as `--profile`. None calls
+    /// it without the flag. `Config::profiles` outranks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileName>,
 }
 
 impl PlatformCfg {
+    /// `--profile <NAME>`, or nothing. A global flag of the family's tools:
+    /// it may follow the command, before any `--`.
+    pub fn profile_args(&self) -> Vec<String> {
+        profile_args(self.profile.as_ref())
+    }
+
     fn new(name: &str, program: &str, prefix: &[&str], args: &[&str]) -> Self {
         PlatformCfg {
             name: name.into(),
@@ -42,8 +53,16 @@ impl PlatformCfg {
             args: args.iter().map(|s| s.to_string()).collect(),
             legacy: None,
             disabled: false,
+            profile: None,
         }
     }
+}
+
+/// `--profile <NAME>` for a tool's command line, or nothing.
+pub fn profile_args(profile: Option<&ProfileName>) -> Vec<String> {
+    profile
+        .map(|p| vec!["--profile".to_string(), p.to_string()])
+        .unwrap_or_default()
 }
 
 /// A publish ledger: a JSON object keyed by design, whose nested objects
@@ -89,6 +108,11 @@ pub struct Config {
     /// Replaces the built-in platform list when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<PlatformCfg>>,
+    /// The profile each platform's tool is given, by platform name. Kept
+    /// apart from `platforms`, so naming one leaves the built-in list as
+    /// it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, ProfileName>,
     /// Hours between a platform's scheduled reads, by platform name, in
     /// place of its default (`every`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -165,7 +189,7 @@ pub const META_EVERY: u32 = 6;
 
 /// The keys `config set` takes.
 pub const KEYS: &str = "plan_dir, watcher_log, watcher_state, watcher_stats, watcher_platform, \
-                        port, post_limit, read_every, art, art_face, playlists, playlist_library, flow_tool, \
+                        port, post_limit, read_every, profile.<platform>, art, art_face, playlists, playlist_library, flow_tool, \
                         pixoo, phone_drive, alert_command, alert_blocks, \
                         followers_command, followers_blocks, followers_hour, \
                         phone_people, phone_messages";
@@ -186,12 +210,52 @@ impl Config {
     }
 
     pub fn platforms(&self) -> Vec<PlatformCfg> {
+        let mut on = self.listed();
+        on.retain(|p| !p.disabled);
+        on
+    }
+
+    /// Every platform in the list, the disabled ones too, each with the
+    /// profile it is given.
+    pub fn listed(&self) -> Vec<PlatformCfg> {
         self.platforms
             .clone()
             .unwrap_or_else(Self::default_platforms)
             .into_iter()
-            .filter(|p| !p.disabled)
+            .map(|p| PlatformCfg {
+                profile: self.profiles.get(&p.name).cloned().or(p.profile),
+                ..p
+            })
             .collect()
+    }
+
+    /// The profile set for the platform `name`.
+    pub fn profile(&self, name: &str) -> Option<ProfileName> {
+        let listed = || {
+            let list = self.platforms.iter().flatten();
+            list.filter(|p| p.name == name)
+                .find_map(|p| p.profile.clone())
+        };
+        self.profiles.get(name).cloned().or_else(listed)
+    }
+
+    /// Set `platform`'s profile, or clear it wherever it was set.
+    fn set_profile(&mut self, platform: &str, value: &str) -> Result<(), CliError> {
+        if value.is_empty() {
+            let listed = self.platforms.iter_mut().flatten();
+            let mut known = self.profiles.remove(platform).is_some();
+            for p in listed.filter(|p| p.name == platform) {
+                p.profile = None;
+                known = true;
+            }
+            if !known {
+                self.platform(platform)?;
+            }
+            return Ok(());
+        }
+        let name = self.platform(platform)?.name;
+        self.profiles.insert(name, ProfileName::parse(value)?);
+        Ok(())
     }
 
     pub fn platform(&self, name: &str) -> Result<PlatformCfg, CliError> {
@@ -253,6 +317,9 @@ impl Config {
                 None => Ok(items),
             }
         };
+        if let Some(platform) = key.strip_prefix("profile.") {
+            return self.set_profile(platform, value);
+        }
         match key {
             "art" => self.art = list(value)?,
             "art_face" => self.art_face = list(value)?,
@@ -436,6 +503,52 @@ mod tests {
         }
         c.set("read_every", "").unwrap();
         assert!(c.read_every.is_empty());
+    }
+
+    #[test]
+    fn a_profile_is_set_and_cleared_for_one_platform_and_the_list_stays_built_in() {
+        let mut c = Config::default();
+        c.set("profile.divoom", "work").unwrap();
+        c.set("profile.instagram", "home").unwrap();
+        assert!(c.platforms.is_none(), "later default changes still arrive");
+        let named = |c: &Config, p: &str| c.platform(p).unwrap().profile.map(|n| n.to_string());
+        assert_eq!(named(&c, "divoom").as_deref(), Some("work"));
+        assert_eq!(named(&c, "instagram").as_deref(), Some("home"));
+        assert_eq!(named(&c, "facebook"), None, "each platform has its own");
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+
+        for (key, value) in [
+            ("profile.divoom", "Work"),
+            ("profile.divoom", "a b"),
+            ("profile.divoom", "--json"),
+            ("profile.nowhere", "work"),
+            ("profile.nowhere", ""),
+            ("profile.", "work"),
+            ("profile", "work"),
+        ] {
+            assert!(c.set(key, value).is_err(), "{key} {value}");
+        }
+        assert_eq!(named(&c, "divoom").as_deref(), Some("work"), "unchanged");
+        c.set("profile.divoom", "").unwrap();
+        c.set("profile.divoom", "").unwrap();
+        c.set("profile.instagram", "").unwrap();
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn a_profile_in_a_platform_list_of_one_s_own_is_outranked_and_cleared() {
+        let list =
+            r#"{"platforms": [{"name": "youtube", "program": "youtube", "profile": "work"}]}"#;
+        let mut c: Config = serde_json::from_str(list).unwrap();
+        assert_eq!(c.profile("youtube").unwrap().as_str(), "work");
+        c.set("profile.youtube", "home").unwrap();
+        assert_eq!(c.profile("youtube").unwrap().as_str(), "home");
+        c.set("profile.youtube", "").unwrap();
+        assert_eq!(c.profile("youtube"), None);
+        assert_eq!(c.platforms()[0].profile, None);
+        let bad = list.replace("work", "Not A Name");
+        assert!(serde_json::from_str::<Config>(&bad).is_err());
     }
 
     #[test]

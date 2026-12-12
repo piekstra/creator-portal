@@ -84,6 +84,46 @@ and renews it under its own lock. The portal's lock covers only the
 portal's own calls: one lock per platform, with a bounded wait that ends
 in "busy".
 
+### Profiles
+
+A tool that keeps several accounts takes `--profile <NAME>` on every command
+that uses one. Name each platform's profile once, as its tool lists them
+(`pixoo profiles list`):
+
+```sh
+creator-portal config set profile.divoom <NAME>      # instagram, facebook, threads, tiktok, youtube alike
+creator-portal config set profile.divoom ""          # no profile again
+```
+
+The portal then gives `--profile <NAME>` to every command it runs for that
+platform, `auth key` and `pixoo playlist` included. `info` and
+`pixoo tune render` use no account and get none. With no profile set the
+tools are called without the flag, so a version that predates it keeps
+working. `creator-portal status` shows each platform's profile.
+
+- **A tool that wants a profile, or does not know the one set** (exit 2),
+  shows as "Profile to set", with the command above. It is told once
+  through the alerts, puts no hold on the platform and does not slow the
+  next reads, so the next hourly run reads the platform once the profile is
+  set. So does a version too old for the flag: update it, or clear the
+  setting.
+- **The store keeps one account per platform.** With a profile set, the
+  portal compares the account's id, or else its posts, with what is stored.
+  It asks the tool each time, before it keeps anything read and before every
+  reply, since a name can be signed in to another account later. A run of
+  many calls asks again every minute, before its next call.
+  When neither is there it shows "Profile is another account", and keeps and
+  sends nothing: no count, follower list or comment of one account is taken for
+  the other's, and no reply goes out as it. The first snapshot of a
+  platform with nothing stored takes any account; until then its inbox,
+  people, playlists and replies give the command that makes it. Setting a profile for the account read until now changes
+  nothing that is stored. Clearing the setting also ends the comparison.
+- **Another account** needs a portal of its own: a data directory and a
+  settings file named by `CREATOR_PORTAL_DATA` and `CREATOR_PORTAL_CONFIG`.
+  The hourly jobs use the default data directory only.
+- A watcher's counts log (`watcher_stats`) comes from the watcher's own
+  sign-in, which this setting does not change.
+
 ## The snapshot store
 
 The platforms report current counts only. The portal's history is a
@@ -141,7 +181,9 @@ SQLite database it fills once an hour, and nothing else:
     least number of requests they came to; `creator-portal status` prints
     the last 24 hours. A run makes 5 requests; `phone_people` adds
     3 and one for each changed thread (at most 10), and `phone_messages`
-    adds one or more (at most 11).
+    adds one or more (at most 11). With a profile set, a run whose reads go
+    on for a minute or more also asks whose account it is, about once a
+    minute, and counts that too.
   The posts are read every hour either way.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
@@ -159,7 +201,8 @@ pace is plenty for counts.
 Instagram, Facebook and Threads are read every 6 hours. One Meta app reads
 all three, and Meta blocked it after a day of hourly reads. A scheduled run
 skips a platform until its pace has passed since the last run that called
-its tool, and says when it is next. A run at the screen reads it whenever
+its tool, and says when it is next. A run whose tool refused its profile
+does not count. A run at the screen reads it whenever
 asked. `read_every` sets any platform's pace. Its numbers count as stale
 two hours past its pace, and its chart joins one reading to the next. An
 hour between them has no value of its own, and a longer wait is a gap.
@@ -176,7 +219,12 @@ tool in a way that could put up a dialog:
   that would need a dialog, a tool without that command, or no answer in
   30 seconds) the portal holds that platform ("held for you") until a run
   at the screen: `creator-portal snapshot`, or Refresh in the portal. A
-  build is asked once per run, however many platforms it reads.
+  tool that refuses the profile (missing, unknown, or too old for
+  `--profile`) is not held: the platform shows as "Profile to set", and the
+  next run that is due asks again. A
+  build is asked once per run and profile, however many platforms it
+  reads. A changed profile counts as a new build, since it may read another
+  keychain item.
 - When a call runs out of time, most likely on such a dialog, the platform
   is held the same way.
 - A run at the screen accepts the binary it finds and lifts the hold once
@@ -499,7 +547,8 @@ Settings live in `~/.config/creator-portal/config.json`
 | `port` | `serve`'s port on 127.0.0.1 (default 8765) |
 | `post_limit` | How many of each platform's newest posts a snapshot reads (default 200) |
 | `read_every` | Hours between a platform's scheduled reads, 1 to 24, as `platform=hours` separated by commas (default 6 for the platforms whose program is named `meta`, 1 for the rest; a wrapper under another name needs it set) |
-| `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled}` |
+| `profile.<platform>` | The account's profile in that platform's tool, given to it as `--profile` (see [Profiles](#profiles)). Kept under `profiles` in the file, so the built-in platform list stays as it is, and it outranks a `profile` in that platform's `platforms` entry. `""` clears both. Default none |
+| `platforms` | Replaces the built-in platform list: each `{name, program, prefix, args, legacy, disabled, profile}` |
 | `playlists` | The plan's playlists file (`pixoo-playlists/v1`): playlists and custom pages, each item a gallery id or the title of one of your posts |
 | `playlist_library` | The design library's `designs/playlists.json` (`pixoo-design-playlists/v1`), for each playlist's soundtrack, matched by title |
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
@@ -538,7 +587,7 @@ any later ledger or calendar entry for the post outranks it.
 |---|---|
 | `serve [--port N] [--writes] [--open]` | The web portal |
 | `snapshot [--scheduled] [--again] [--platform P]` | Read every platform and store this hour |
-| `status` | Each platform's state, last good reading and any hold; the schedule; what the reads beyond Divoom's posts cost in the last 24 hours and when they run next; whether alerts can be sent |
+| `status` | Each platform's profile, state, last good reading and any hold; the schedule; what the reads beyond Divoom's posts cost in the last 24 hours and when they run next; whether alerts can be sent |
 | `designs`, `posts [--platform P] [--unjoined]` | The content view |
 | `history <platform> <post>` | One post's counts at every stored hour, gaps included |
 | `reception [--days N]` | The reception view's numbers |
@@ -570,7 +619,7 @@ Every command takes `--json` and prints one document tagged
 | Code | Meaning |
 |---|---|
 | 0 | ok |
-| 2 | usage |
+| 2 | usage, or a platform's profile that is to be set, is another account's, or has no snapshot to be compared with yet |
 | 3 | sign-in to renew |
 | 4 | not found |
 | 5 | upstream (a platform that has blocked the app among them), or a reply whose fate is unknown |

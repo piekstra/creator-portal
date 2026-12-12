@@ -201,6 +201,93 @@ fn refresh_measures_cuts_without_signing_in_and_reads_the_account_only_with_live
     );
 }
 
+/// The account's lists are read as the profile of the platform they are on,
+/// and a tool that wants one says the portal's own command.
+#[test]
+fn the_account_s_lists_are_read_with_the_platform_s_profile() {
+    let e = Env::new();
+    let tool = e.root.join("profiled");
+    std::fs::create_dir_all(&tool).unwrap();
+    std::os::unix::fs::symlink(fixtures().join("profiled/cli.sh"), tool.join("pixoo")).unwrap();
+    let hand_on = |name: &str, post: u32| {
+        let body = format!(
+            r#"case "$1 $2" in
+  "community accounts") echo '{{"schema":"account-list/v1","items":[]}}' ;;
+  "community posts") echo '{{"schema":"post-list/v1","items":[{{"platform":"divoom","id":"{post}","views":1,"likes":0,"comments":0,"shares":null,"saves":null}}]}}' ;;
+  *) exec {} "$@" ;;
+esac"#,
+            e.tools.join("pixoo.sh").display()
+        );
+        std::fs::write(tool.join(format!("tool-{name}")), body).unwrap();
+    };
+    hand_on("work", 900001); // a post the watcher's log stored
+    hand_on("home", 900090);
+    let program = tool.join("pixoo").display().to_string();
+    e.write_config(json!({
+        "pixoo": program, "flow_tool": [],
+        "platforms": [{"name": "divoom", "program": program, "prefix": ["community"]}],
+    }));
+    let set = |name: &str| assert_eq!(e.json(&["config", "set", "profile.divoom", name]).0, 0);
+    let refresh = || e.json(&["playlists", "refresh", "--live"]);
+
+    let (code, v) = refresh();
+    assert_eq!(code, 5);
+    let said = v["problems"][0].as_str().unwrap();
+    assert!(
+        said.contains("run `creator-portal config set profile.divoom <NAME>`"),
+        "{said}"
+    );
+    set("home");
+    let (code, v) = refresh();
+    assert_eq!(code, 5);
+    let said = v["problems"][0].as_str().unwrap();
+    assert!(
+        said.contains("neither the account nor any post stored"),
+        "{said}"
+    );
+    assert!(e.calls("calls").is_empty(), "another account's lists");
+
+    set("work");
+    let (code, v) = refresh();
+    assert_eq!((code, v["live"].as_i64()), (0, Some(2)), "{v}");
+    let calls = std::fs::read_to_string(tool.join("calls")).unwrap();
+    for call in [
+        "playlist list --json --profile work",
+        "playlist show 7001 --json --profile work",
+        "playlist show 7002 --json --profile work",
+    ] {
+        assert!(calls.lines().any(|l| l == call), "{call}: {calls}");
+    }
+
+    // `work` signed in to the other account since, with the platform on and
+    // then disabled: the lists kept stay as they are.
+    let kept = || {
+        let mut v = e.json(&["playlists"]).1;
+        v.as_object_mut().unwrap().remove("generated_at");
+        v
+    };
+    let before = kept();
+    assert!(before["live_read_at"].is_string(), "{before}");
+    std::fs::copy(tool.join("tool-home"), tool.join("tool-work")).unwrap();
+    let read_before = e.calls("calls").len();
+    for (disabled, name) in [(false, "divoom"), (true, "divoom"), (false, "youtube")] {
+        e.write_config(json!({
+            "pixoo": program, "flow_tool": [], "profiles": {"divoom": "work"},
+            "platforms": [{"name": name, "program": program, "prefix": ["community"], "disabled": disabled}],
+        }));
+        let (code, v) = refresh();
+        assert_eq!(code, 5);
+        let said = v["problems"][0].as_str().unwrap();
+        let why = match name {
+            "divoom" => "neither the account nor any post stored",
+            _ => "is not in the platform list",
+        };
+        assert!(said.contains(why), "{said}");
+        assert_eq!(kept()["live_read_at"], before["live_read_at"]);
+    }
+    assert_eq!(e.calls("calls").len(), read_before, "no list was read");
+}
+
 #[test]
 fn no_playlists_file_is_said_not_failed() {
     let e = Env::new();

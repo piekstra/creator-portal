@@ -25,3 +25,8 @@ standing in for the Pixoo tool; it logs its calls beside it.
 tests: `cli.sh` answers `info`, `comments list` and `comments reply` from
 the JSON beside it, and keeps its state (whether our reply is in the
 thread, how a send ends, every call) in that directory.
+
+`profiled/` is a stand-in for a tool that refuses every command but `info`
+without `--profile <NAME>`: `cli.sh` logs each call beside it and hands it,
+without the flag, to the script the test wrote for that profile
+(`tool-work`, `tool-home`).

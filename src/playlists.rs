@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 
 use crate::config::{self, Config};
 use crate::kept;
+use crate::platforms::Cli;
+use crate::profile::{self, Watch};
 use crate::runner::{self, FileLock, Outcome, PlatformLock};
 use crate::store::{self, Store};
 use crate::views::{self, PostRow, Records};
@@ -569,24 +571,19 @@ fn pixoo(cfg: &Config) -> Result<PathBuf, String> {
     runner::resolve(&program).ok_or_else(|| format!("{program} is not installed"))
 }
 
-fn call(program: &Path, args: &[&str], timeout: Duration) -> Result<Value, String> {
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    match runner::run(program, &args, timeout) {
-        Outcome::Ok(v) => Ok(v),
-        o => Err(format!(
-            "{} {}: {}",
-            program.display(),
-            args.join(" "),
-            o.describe()
-        )),
-    }
-}
-
 /// Read the account's lists with the platform tool. It signs in with the
 /// Keychain, so this runs only when a person asks, at the screen. It holds
 /// the platform's lock throughout, as every signed-in call does, so it never
-/// overlaps the hourly snapshot or a reply.
-fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, String> {
+/// overlaps the hourly snapshot or a reply. The tool is given the profile
+/// of the platform whose lists these are, also when that platform is
+/// disabled, and the very tool that reads them says whose account it is: as
+/// it begins, and again as `watch` says while the lists are read.
+fn refresh_live(
+    cfg: &Config,
+    data: &Path,
+    wait: Duration,
+    watch: fn(&Cli) -> Watch,
+) -> Result<usize, String> {
     let pixoo = pixoo(cfg)?;
     let platform = cfg.watcher_platform();
     let Some(_lock) = PlatformLock::acquire(data, &platform, wait).map_err(|e| e.to_string())?
@@ -595,7 +592,32 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
             "busy: another of the portal's calls to {platform} is running; ask again when it is done"
         ));
     };
-    let list = call(&pixoo, &["playlist", "list", "--json"], LIVE_TIMEOUT)?;
+    let named = cfg.profile(&platform);
+    let mut account = None;
+    if let Some(name) = &named {
+        let mut listed = cfg.listed().into_iter();
+        let mut p = listed.find(|p| p.name == platform).ok_or_else(|| {
+            format!("{platform} has the profile `{name}` but is not in the platform list, so whose lists these are cannot be told")
+        })?;
+        p.program = pixoo.display().to_string();
+        let cli = Cli::probe(&p).map_err(|p| p.detail)?;
+        profile::check(&cli, data).map_err(|p| p.detail)?;
+        account = Some(watch(&cli));
+    }
+    let call = |args: &[&str]| -> Result<Value, String> {
+        let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        args.extend(config::profile_args(named.as_ref()));
+        let program = pixoo.display().to_string();
+        let what = format!("{program} {}", args.join(" "));
+        match runner::run(&pixoo, &args, LIVE_TIMEOUT) {
+            Outcome::Ok(v) => Ok(v),
+            o if o.refused_profile() => {
+                Err(profile::refused(&platform, &program, named.as_ref(), &what, &o).detail)
+            }
+            o => Err(format!("{what}: {}", o.describe())),
+        }
+    };
+    let list = call(&["playlist", "list", "--json"])?;
     if list["schema"] != "pixoo-playlist-list/v1" {
         return Err(format!("playlist list: schema {}", list["schema"]));
     }
@@ -604,11 +626,10 @@ fn refresh_live(cfg: &Config, data: &Path, wait: Duration) -> Result<usize, Stri
         let Some(id) = p["play_id"].as_i64() else {
             continue;
         };
-        let show = call(
-            &pixoo,
-            &["playlist", "show", &id.to_string(), "--json"],
-            LIVE_TIMEOUT,
-        )?;
+        if let Some(a) = &mut account {
+            a.check(data).map_err(|p| p.detail)?;
+        }
+        let show = call(&["playlist", "show", &id.to_string(), "--json"])?;
         lists.push(show);
     }
     let n = lists.len();
@@ -737,7 +758,7 @@ pub fn refresh(cfg: &Config, store: &Store, rec: &Records, data: &Path, live: bo
         }
     };
     if live {
-        match refresh_live(cfg, data, crate::inbox::LOCK_WAIT) {
+        match refresh_live(cfg, data, crate::inbox::LOCK_WAIT, Watch::new) {
             Ok(n) => r.live = Some(n),
             Err(e) => r.problems.push(e),
         }
@@ -816,6 +837,55 @@ pub fn tune(cfg: &Config, data: &Path, id: &str) -> Result<Option<PathBuf>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The profile signed in to another account while the lists are read.
+    #[test]
+    fn an_account_that_changes_while_the_lists_are_read_keeps_the_last_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/profiled/cli.sh"
+        );
+        let tool = d.path().join("pixoo");
+        std::os::unix::fs::symlink(script, &tool).unwrap();
+        let account = |id: &str| {
+            format!(
+                r#"case "$1 $2" in
+  "community accounts") echo '{{"schema":"account-list/v1","items":[{{"platform":"divoom","id":"{id}","name":"Example Studio","followers":1,"following":null,"posts":1}}]}}' ;;
+  "community posts") echo '{{"schema":"post-list/v1","items":[]}}' ;;
+  "playlist list") echo '{{"schema":"pixoo-playlist-list/v1","playlists":[{{"play_id":7001}},{{"play_id":7002}}]}}' ;;
+  "playlist show") echo '{{"play_id":'$3'}}'; [ ! -f "$0.next" ] || mv "$0.next" "$0" ;;
+esac"#
+            )
+        };
+        let work = d.path().join("tool-work");
+        std::fs::write(&work, account("dummy1")).unwrap();
+        let data = d.path().join("data");
+        let mut store = Store::open(&data).unwrap();
+        let hour = "2026-12-12T10:00:00Z";
+        let stored = pk_cli_social::Account::new("divoom", "dummy1", "Example Studio");
+        store.store_accounts(&[stored], hour, hour).unwrap();
+        let mut cfg = Config {
+            pixoo: Some(tool.display().to_string()),
+            ..Config::default()
+        };
+        cfg.set("profile.divoom", "work").unwrap();
+        let refresh = || refresh_live(&cfg, &data, Duration::ZERO, Watch::every_call);
+        let kept = || std::fs::read_to_string(data.join(LIVE_FILE)).unwrap();
+        let shown = || {
+            let calls = std::fs::read_to_string(d.path().join("calls")).unwrap();
+            calls.matches("playlist show").count()
+        };
+        assert_eq!(refresh(), Ok(2));
+        let before = kept();
+        assert_eq!(shown(), 2);
+
+        std::fs::write(d.path().join("tool-work.next"), account("dummy2")).unwrap();
+        let why = refresh().unwrap_err();
+        assert!(why.contains("neither the account nor any post"), "{why}");
+        assert_eq!(shown(), 3, "stopped before the second list");
+        assert_eq!(kept(), before);
+    }
 
     fn row(id: &str, title: &str, design: Option<&str>, views: Option<u64>, at: &str) -> PostRow {
         PostRow {
@@ -1016,7 +1086,7 @@ mod tests {
             let _snapshot = PlatformLock::acquire(d.path(), "divoom", Duration::ZERO)
                 .unwrap()
                 .unwrap();
-            let e = refresh_live(&cfg, d.path(), Duration::ZERO).unwrap_err();
+            let e = refresh_live(&cfg, d.path(), Duration::ZERO, Watch::new).unwrap_err();
             assert!(e.starts_with("busy"), "{e}");
         }
         assert_eq!(calls(d.path()), 0, "neither ran the tool");
