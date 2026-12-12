@@ -110,7 +110,10 @@ SQLite database it fills once an hour, and nothing else:
   under the same lock, and keeps the account's level, points, experience,
   today's missions and the running contest in `account/divoom.json`, named
   fields only. A part that cannot be read is a warning on the run and keeps
-  its last copy and reading time. It is read only when the portal reads
+  its last copy and reading time. A document missing the fields read, and a
+  copy that cannot be written, are warnings too. A copy this build cannot
+  use, such as a newer portal's, is set aside as
+  `account/divoom.set-aside-<time>.json` and not written over. It is read only when the portal reads
   Divoom itself, not in an hour the watcher's log stands in.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
