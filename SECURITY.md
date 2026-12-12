@@ -9,7 +9,7 @@
 | The account's playlists as last read (names, items, other authors' post titles and names), the cut sizes, the posts handed to the plan tool, and rendered tunes | `playlists-live.json`, `playlists-flow.json`, `playlists-posts.json` and `tunes/` in the data directory |
 | How many Divoom calls each of the last two weeks' hours made beyond the posts, and the tool's message when one was refused | `extra/<platform>.json` in the data directory |
 | Comments on your posts (names, account ids and words of the people who wrote them) and your follower lists (names and account ids), as last read, by you or, with `phone_people`, by the hourly snapshot. `people forget <platform>` deletes them | `people/<platform>.json` (and `people/<platform>.set-aside-*.json`) in the data directory |
-| With `phone_messages`: your direct-message threads, each with the other person's name, its time and its last message, as the hourly snapshot last read them. The next snapshot with it off deletes them, and so does `people forget <platform>` | `messages/<platform>.json` in the data directory |
+| With `phone_messages`: your newest 10 direct-message threads, each with the other person's name, its time and its last message, as the hourly snapshot last read them. The next snapshot with it off deletes them, and so does `people forget <platform>` | `messages/<platform>.json` in the data directory |
 | Your Divoom level, points, missions and the running contest, as last read | `account/<platform>.json` in the data directory |
 | When the phone copy was last uploaded and why it was not; and how many comments waited on each platform when the Inbox was last read (numbers and times only) | `published.json` and `inbox-seen.json` in the data directory |
 | If you set up the phone copy: a Google sign-in for the `drive.file` permission, and the client it uses | a sealed vault of the portal's own, its key in the Keychain |
@@ -76,8 +76,8 @@ Nothing is uploaded unless you set it up (README, "On your phone").
   - `phone_people` adds, for Divoom, each follower's and followed person's
     name, whether each follows back, and each kept comment thread's names
     and words, with the comments still waiting for your answer.
-  - `phone_messages` adds each direct-message thread's name, time and last
-    message.
+  - `phone_messages` adds the name, time and last message of your newest 10
+    direct-message threads.
   - Either one also makes the hourly snapshot read what it adds. Unlike the
     computer's own store, the Drive file syncs to Google and to every device
     signed in to it, and something deleted on the platform stays in it until
@@ -128,7 +128,9 @@ Nothing is sent unless you set `alert_command` (README, "Alerts").
   message to the program you name, as its last argument: the run's hour,
   and each such platform's name and state, the hour a stop began, and up
   to 300 characters of the platform tool's own message, which can hold an
-  error's words or a path on this computer. With `alert_blocks` on, the
+  error's words or a path on this computer. A refusal of
+  Divoom's reads beyond the posts, and their return, is news the same way,
+  named `divoom extra reads`. With `alert_blocks` on, the
   same as Block Kit cards on its standard input, through a file in the
   data directory that is removed after the call. One left by a call that
   never returned is removed by the next card's call. Where it goes from there,

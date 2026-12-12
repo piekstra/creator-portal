@@ -60,6 +60,11 @@ pub struct Problem {
     /// `unavailable`, `busy`, `timeout`, `failed`.
     pub state: &'static str,
     pub detail: String,
+    /// The platform itself failed the call, or did not answer in time, as
+    /// it does when it is asked too often. Not a call the tool refused, or
+    /// one for something that is not there.
+    #[serde(skip)]
+    pub refusal: bool,
 }
 
 impl Problem {
@@ -67,6 +72,7 @@ impl Problem {
         Problem {
             state,
             detail: detail.into(),
+            refusal: false,
         }
     }
 
@@ -79,7 +85,12 @@ impl Problem {
             Outcome::BadOutput(_) => "unavailable",
             _ => "failed",
         };
-        Problem::new(state, format!("{what}: {}", o.describe()))
+        Problem {
+            // Exit 5 is the tools' code for a failure at the platform.
+            refusal: matches!(state, "failed" | "timeout")
+                && matches!(o, Outcome::Failed { code: 5, .. } | Outcome::TimedOut(_)),
+            ..Problem::new(state, format!("{what}: {}", o.describe()))
+        }
     }
 }
 

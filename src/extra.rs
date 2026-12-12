@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::Problem;
-use crate::runner::{self, PlatformLock};
+use crate::runner::{self, FileLock, PlatformLock};
 use crate::snapshot::{later, PlatformResult};
 use crate::store::now;
 
@@ -33,6 +33,9 @@ const GAP: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(3)
 };
+/// One run's reads of a platform at a time; the underscore keeps the name
+/// apart from any platform's lock.
+const TURN_LOCK: &str = "_extra-";
 /// The longest the reads wait after refusals.
 const MOST_HOURS: u32 = 6;
 /// Two weeks of hours.
@@ -100,9 +103,13 @@ pub struct Pace {
     kept: Kept,
     calls: u32,
     requests: u32,
+    /// Whether any call was answered.
+    answered: bool,
     refused: Option<String>,
     stopped: bool,
     pub warnings: Vec<String>,
+    /// Held to the end, so no run beside this one loses its refusal.
+    _turn: FileLock,
 }
 
 impl Pace {
@@ -114,6 +121,12 @@ impl Pace {
     pub fn begin(data: &Path, platform: &str, hour: &str, again: bool) -> Turn {
         let file = path(data, platform);
         let said = |why: String| Turn::Later(Some(format!("extra reads: {why}")));
+        let name = format!("{TURN_LOCK}{platform}");
+        let turn = match FileLock::acquire(data, &name, Duration::ZERO) {
+            Ok(Some(l)) => l,
+            Ok(None) => return said("another run is making them".into()),
+            Err(e) => return said(e.to_string()),
+        };
         let mut warnings = Vec::new();
         let mut kept = match load(&file) {
             Ok(Some(k)) => k,
@@ -150,9 +163,11 @@ impl Pace {
             kept,
             calls: 0,
             requests: 0,
+            answered: false,
             refused: None,
             stopped: false,
             warnings,
+            _turn: turn,
         })
     }
 
@@ -185,21 +200,21 @@ impl Pace {
         self.calls += 1;
         self.requests += requests;
         match call() {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.answered = true;
+                Some(v)
+            }
             Err(p) => {
                 let why = format!("{what}: {}", p.detail);
-                match p.state {
-                    // The tool said no, or nothing: ask for nothing more.
-                    // `finish` gives the warning, with when the next is.
-                    "failed" | "timeout" => {
-                        self.stopped = true;
-                        self.refused = Some(why);
-                        return None;
-                    }
-                    // The next call would meet the same.
-                    "signin" | "blocked" | "missing" => self.stopped = true,
-                    _ => {}
+                if p.refusal {
+                    // Ask for nothing more. `finish` gives the warning,
+                    // with when the next is.
+                    self.stopped = true;
+                    self.refused = Some(why);
+                    return None;
                 }
+                // The next call would meet the same.
+                self.stopped = matches!(p.state, "signin" | "blocked" | "missing" | "timeout");
                 self.warnings.push(why);
                 None
             }
@@ -213,14 +228,16 @@ impl Pace {
 
     /// Keep what this run cost and when the next may ask. Answers the run's
     /// warnings, and its result as the alerts read one: `failed` after a
-    /// refusal, `ok` after a run with none, and nothing when the reads
-    /// stopped for a reason the posts' own read reports.
+    /// refusal, `ok` after a run with none, and nothing when no call was
+    /// answered or the reads stopped for a reason the posts' own read
+    /// reports: such a run says nothing about the wait either.
     pub fn finish(mut self) -> (Vec<String>, Option<PlatformResult>) {
         let k = &mut self.kept;
-        k.every_hours = match (&self.refused, self.stopped) {
-            (Some(_), _) => (k.every_hours * 2).min(MOST_HOURS),
-            (None, false) => (k.every_hours / 2).max(1),
-            (None, true) => k.every_hours,
+        let clean = self.answered && !self.stopped;
+        k.every_hours = match &self.refused {
+            Some(_) => (k.every_hours * 2).min(MOST_HOURS),
+            None if clean => (k.every_hours / 2).max(1),
+            None => k.every_hours,
         };
         k.next = later(&self.hour, k.every_hours).unwrap_or_else(|| self.hour.clone());
         match k.hours.last_mut().filter(|h| h.hour == self.hour) {
@@ -251,10 +268,9 @@ impl Pace {
         if let Some(d) = &detail {
             self.warnings.push(d.clone());
         }
-        let state = match (&detail, self.stopped) {
-            (Some(_), _) => Some("failed"),
-            (None, false) => Some("ok"),
-            (None, true) => None,
+        let state = match &detail {
+            Some(_) => Some("failed"),
+            None => clean.then_some("ok"),
         };
         let told = state
             .map(|s| crate::snapshot::result(&format!("{} extra reads", self.platform), s, detail));
@@ -318,7 +334,10 @@ mod tests {
         for s in states {
             p.ask("part", 2, || match *s {
                 "ok" => Ok(()),
-                s => Err(Problem::new(s, "ReturnCode 19")),
+                s => Err(Problem {
+                    refusal: matches!(s, "failed" | "timeout"),
+                    ..Problem::new(s, "ReturnCode 19")
+                }),
             });
         }
         let calls = p.calls;
@@ -356,10 +375,14 @@ mod tests {
     fn a_person_may_read_again_in_the_hour_but_not_during_a_wait() {
         let d = tempfile::tempdir().unwrap();
         go(d.path(), 0, &["ok"]);
-        assert!(matches!(
-            Pace::begin(d.path(), D, &hour(0), true),
-            Turn::Now(_)
-        ));
+        let Turn::Now(_first) = Pace::begin(d.path(), D, &hour(0), true) else {
+            panic!("a person asked");
+        };
+        assert!(
+            matches!(Pace::begin(d.path(), D, &hour(0), true), Turn::Later(Some(w)) if w.contains("another run")),
+            "one run at a time, so neither loses the other's refusal"
+        );
+        drop(_first);
         go(d.path(), 1, &["failed"]);
         assert!(matches!(
             Pace::begin(d.path(), D, &hour(1), true),
@@ -379,6 +402,16 @@ mod tests {
             go(d.path(), 1, &["unavailable", "ok"]),
             Some((2, Some("ok".into())))
         );
+    }
+
+    #[test]
+    fn a_run_that_got_no_answer_leaves_the_wait_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        go(d.path(), 0, &["failed"]);
+        // Nothing asked, and one thing that is not there.
+        assert_eq!(go(d.path(), 2, &[]), Some((0, None)));
+        assert_eq!(go(d.path(), 4, &["unavailable"]), Some((1, None)));
+        assert_eq!(status(d.path(), D, &hour(4))["every_hours"], 2);
     }
 
     #[test]

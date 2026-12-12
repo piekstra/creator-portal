@@ -24,7 +24,7 @@ Google.
 | Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards`, `contest` and, with `phone_messages`, `messages` |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
-| People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
+| People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh`, by opening posts and, with `phone_people`, by the snapshot |
 
 A read-only copy of Content, Calendar, Reception and Divoom (and, when you turn on
 `phone_people` or `phone_messages`, Divoom's People, comment threads and
@@ -132,12 +132,15 @@ SQLite database it fills once an hour, and nothing else:
     Nothing is retried. The time to the next doubles, up to 6 hours, and
     halves again after each run with no refusal. A wait also holds for
     Refresh and for `snapshot --again`;
+  - a thread that could not be read goes after the others, and after two
+    failures is left until its count changes or you read it yourself;
   - the alert command is told once, as `divoom extra reads`, and once more
     when they work again;
   - `extra/divoom.json` keeps two weeks of hours with the calls made and the
     least number of requests they came to; `creator-portal status` prints
-    the last 24 hours. A run makes at least 8 requests, plus one for each
-    changed thread (at most 10) and one or more for messages (at most 11).
+    the last 24 hours. A run makes 5 requests; `phone_people` adds
+    3 and one for each changed thread (at most 10), and `phone_messages`
+    adds one or more (at most 11).
   The posts are read every hour either way.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
@@ -501,7 +504,7 @@ Settings live in `~/.config/creator-portal/config.json`
 | `flow_tool` | The plan tool that measures cuts, as a program and its leading arguments separated by commas (for example `~/plan/venv/bin/python,~/plan/plan.py`); `playlists refresh` runs it with `flow --json --suggest` |
 | `phone_drive` | The Google Drive folder the phone copy goes to, `gdrive:<profile>/<folder id>` |
 | `phone_people` | `on` puts Divoom's people in the phone copy: followers and those you follow by name, who follows back, every kept comment thread, and the comments waiting for your answer, with no one's id. The hourly snapshot then also reads both follow lists, and each post's thread whose count of comments changed (at most 10 a run). Default off |
-| `phone_messages` | `on` puts your Divoom message threads in the phone copy (each one's name, time and last message), read by the hourly snapshot. Default off |
+| `phone_messages` | `on` puts your newest 10 Divoom message threads in the phone copy (each one's name, time and last message), read by the hourly snapshot. Default off |
 | `alert_command` | The tool a scheduled snapshot tells its stops and returns through, as a program and its leading arguments separated by commas; the message is added as the last argument (see [Alerts](#alerts)) |
 | `alert_blocks` | `on` to also give that tool the alert as Slack Block Kit cards on its standard input, for `slck … --blocks-stdin` (default `off`) |
 | `followers_command` | The tool the daily followers card goes through, set like `alert_command` (see [Followers card](#followers-card)) |

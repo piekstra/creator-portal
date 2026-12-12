@@ -54,6 +54,15 @@ pub struct Thread {
     pub count: Option<u64>,
 }
 
+/// A thread the snapshot could not read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Failed {
+    /// The post's count of comments then.
+    count: Option<u64>,
+    /// Snapshots in a row that failed at that count.
+    times: u32,
+}
+
 /// A list of followers, or of those followed, as last read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct FollowList {
@@ -70,6 +79,9 @@ struct Kept {
     platform: String,
     #[serde(default)]
     threads: BTreeMap<String, Thread>,
+    /// The posts whose thread the snapshot last failed to read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    failed: BTreeMap<String, Failed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     followers: Option<FollowList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +176,7 @@ impl Kept {
     fn drop_gone(&mut self, posts: &[&PostRow]) {
         let ids: BTreeSet<&str> = posts.iter().map(|p| p.id.as_str()).collect();
         self.threads.retain(|id, _| ids.contains(id.as_str()));
+        self.failed.retain(|id, _| ids.contains(id.as_str()));
     }
 }
 
@@ -189,8 +202,6 @@ pub fn kept_files(data: &Path, platform: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Delete everything kept for a platform: other people's names and words.
-/// Nothing on the platform changes.
 /// What `forget` deletes: the kept people and threads, any copy set aside,
 /// and the message threads the snapshot kept for the phone.
 pub fn forgettable(data: &Path, platform: &str) -> Vec<PathBuf> {
@@ -199,6 +210,8 @@ pub fn forgettable(data: &Path, platform: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Delete everything kept for a platform: other people's names and words.
+/// Nothing on the platform changes.
 pub fn forget(data: &Path, platform: &str) -> Result<Vec<PathBuf>, CliError> {
     const WAIT: Duration = Duration::from_secs(1);
     let busy = || {
@@ -273,6 +286,7 @@ fn fetch(
     };
     t.comments.iter_mut().for_each(mark_answered);
     draft.kept.threads.insert(post_id.to_string(), t.clone());
+    draft.kept.failed.remove(post_id);
     let aside = save(data, platform, draft)?;
     Ok((t, aside))
 }
@@ -742,6 +756,8 @@ fn follow_once(
 
 /// At most this many threads are read again in one snapshot, newest first.
 const THREADS_PER_SNAPSHOT: usize = 10;
+/// Snapshots in a row that try a thread which cannot be read.
+const THREAD_TRIES: u32 = 2;
 
 /// What the scheduled snapshot reads of a platform's people when the phone
 /// copy carries them (`phone_people`), after the platform's posts are
@@ -780,7 +796,12 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path, pace
         let what = format!("people comments on {}", p.id);
         let count = p.counts.comments;
         let got = pace.ask(&what, 1, || {
-            fetch(cli, data, &platform, &p.id, Unusable::SetAside, count)
+            fetch(cli, data, &platform, &p.id, Unusable::SetAside, count).inspect_err(|e| {
+                // Not a sign-in, which says nothing about this post.
+                if matches!(e.state, "failed" | "unavailable" | "timeout") {
+                    note_failed(data, &platform, &p.id, count);
+                }
+            })
         });
         if let Some((_, at)) = got {
             aside(pace, at);
@@ -788,12 +809,34 @@ pub fn snapshot_read(cli: &Cli, posts: &[pk_cli_social::Post], data: &Path, pace
     }
 }
 
-/// The posts whose thread the snapshot reads now, newest first.
+/// Remember that a thread could not be read, so it does not hold up the
+/// others. Best effort: what cannot be kept is tried again.
+fn note_failed(data: &Path, platform: &str, post_id: &str, count: Option<u64>) {
+    let Ok(mut draft) = begin(data, platform, Unusable::Stays) else {
+        return;
+    };
+    let was = draft.kept.failed.get(post_id);
+    let times = was.filter(|f| f.count == count).map_or(0, |f| f.times) + 1;
+    draft
+        .kept
+        .failed
+        .insert(post_id.to_string(), Failed { count, times });
+    let _ = save(data, platform, draft);
+}
+
+/// The posts whose thread the snapshot reads now, newest first. One that
+/// failed last time goes after the others, and one that failed
+/// `THREAD_TRIES` times is left until its count changes or a person reads
+/// it, since the fault is most likely that post's own.
 fn due_threads<'a>(
     kept: &Kept,
     posts: &'a [pk_cli_social::Post],
     platform: &str,
 ) -> Vec<&'a pk_cli_social::Post> {
+    let failed = |p: &pk_cli_social::Post| match kept.failed.get(&p.id) {
+        Some(f) if f.count == p.counts.comments => f.times,
+        _ => 0,
+    };
     let mut due: Vec<&pk_cli_social::Post> = posts
         .iter()
         .filter(|p| p.platform == platform)
@@ -802,8 +845,12 @@ fn due_threads<'a>(
             (None, _) => true,
             (Some(t), now) => now.is_none() || t.count != now,
         })
+        .filter(|p| failed(p) < THREAD_TRIES)
         .collect();
-    due.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    due.sort_by(|a, b| {
+        let newest = b.published_at.cmp(&a.published_at);
+        failed(a).cmp(&failed(b)).then(newest)
+    });
     due.truncate(THREADS_PER_SNAPSHOT);
     due
 }
@@ -997,6 +1044,25 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_always_fails_holds_up_no_other_and_is_left_after_two_tries() {
+        let d = tempfile::tempdir().unwrap();
+        let posts = [post("900001", Some(1), 1), post("900002", Some(1), 2)];
+        let due = || -> Vec<String> {
+            let k = load(d.path(), "divoom").unwrap();
+            let due = due_threads(&k, &posts, "divoom");
+            due.iter().map(|p| p.id.clone()).collect()
+        };
+        assert_eq!(due(), ["900002", "900001"]);
+        note_failed(d.path(), "divoom", "900002", Some(1));
+        assert_eq!(due(), ["900001", "900002"], "after the others");
+        note_failed(d.path(), "divoom", "900002", Some(1));
+        assert_eq!(due(), ["900001"], "left until its count changes");
+        let k = load(d.path(), "divoom").unwrap();
+        let more = [post("900002", Some(2), 2)];
+        assert_eq!(due_threads(&k, &more, "divoom").len(), 1);
+    }
+
+    #[test]
     fn a_sign_in_stops_the_snapshot_s_reads_and_a_set_aside_copy_is_said() {
         let d = tempfile::tempdir().unwrap();
         let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/people");
@@ -1026,6 +1092,10 @@ mod tests {
             calls.matches("comments list").count(),
             1,
             "nothing asked after a sign-in: {calls}"
+        );
+        assert!(
+            load(d.path(), "divoom").unwrap().failed.is_empty(),
+            "a sign-in is not the post's fault"
         );
         assert_eq!(
             load(d.path(), "divoom")

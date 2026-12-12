@@ -193,7 +193,13 @@ pub fn run(cfg: &Config, store: &mut Store, opts: &Options) -> Result<SnapshotRu
             continue;
         }
         let first = blocked.get(&p.program).map(String::as_str);
-        let r = one(cfg, store, &p, &hour, opts, first, &mut keys)?;
+        let mut r = one(cfg, store, &p, &hour, opts, first, &mut keys)?;
+        // Whatever became of the platform, so the message threads do not
+        // outlive the switch.
+        if !cfg.phone_messages {
+            r.warnings
+                .extend(crate::messages::forget(&store.dir, &p.name));
+        }
         if r.state == "blocked" {
             blocked.entry(p.program).or_insert(p.name);
         }
@@ -423,12 +429,8 @@ fn one(
             let at = now();
             store.store_posts(&posts, hour, &at)?;
             store.store_accounts(&accounts, hour, &at)?;
-            let mut warnings = warnings;
             if Cli::lists_follows(p) {
                 extra = Some((cli.clone(), posts.clone()));
-                if !cfg.phone_messages {
-                    warnings.extend(crate::messages::forget(&data, &p.name));
-                }
             }
             if !opts.scheduled {
                 store.accept_binary(&p.name, &path_text, hash.as_deref())?;
@@ -725,7 +727,7 @@ case "$1 $2" in
   "community accounts") echo '{"schema":"account-list/v1","items":[{"platform":"divoom","id":"dummy","name":"Example Studio","followers":7,"following":null,"posts":1}]}' ;;
   "community posts") echo '{"schema":"post-list/v1","items":[{"platform":"divoom","id":"900001","views":7,"likes":1,"comments":0,"shares":null,"saves":null}]}' ;;
   "community rewards") echo '{"schema":"pixoo-community-rewards/v1","level":4,"tier":"Bronze","points":55,"experience_to_next_level":20,"next_level_experience":200,"missions":[]}' ;;
-  "community contest") echo '{"error":{"code":"network","message":"no answer"}}'; exit 1 ;;
+  "community contest") echo '{"error":{"code":"network","message":"no answer"}}'; exit 5 ;;
   *) exit 2 ;;
 esac"#,
         );
@@ -941,6 +943,19 @@ esac"#,
             phone_messages: false,
             ..cfg
         };
+        // Held, so not read: the message threads go all the same.
+        store.set_hold("divoom", "for the test").unwrap();
+        let held = Options {
+            scheduled: true,
+            again: true,
+            only: vec![],
+        };
+        let r = run(&off, &mut store, &held).unwrap();
+        assert_ne!(r.platforms[0].state, "ok");
+        assert!(
+            crate::messages::kept(&data, "divoom").unwrap().is_none(),
+            "the threads do not outlive the switch"
+        );
         run(&off, &mut store, &opts).unwrap();
         let said = std::fs::read_to_string(&calls).unwrap();
         for call in ["followers", "following", "messages", "comments list"] {
