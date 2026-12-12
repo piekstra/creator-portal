@@ -8,6 +8,7 @@ use pk_cli_core::{confirm, output, CliError, CommonArgs};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod account;
 mod alert;
 mod art;
 mod config;

@@ -109,6 +109,7 @@ test("every address parses back to itself, and nonsense lands on Content", () =>
     { view: "post", platform: "divoom", id: "900001", comment: "960001" },
     { view: "playlists" },
     { view: "people" },
+    { view: "divoom" },
     { view: "inbox" },
   ]) {
     assert.deepEqual(r.parse(r.href(route)), route);

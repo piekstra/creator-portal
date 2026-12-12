@@ -13,6 +13,7 @@ import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, readAt
 import { led, logo } from "./led.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
+import { divoomView } from "../../core/divoom.js";
 import { threadSection, threadLink } from "../../core/thread.js";
 
 // The browser's append prints a null child as the word "null"; these skip it.
@@ -1048,6 +1049,13 @@ function viewPlaylists(main) {
   return playlistsView(body, M);
 }
 
+function viewDivoom(main) {
+  add(main, viewHead("Divoom", "Your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them.", []));
+  const body = h("div", { class: "pn-dv" });
+  add(main, body);
+  return divoomView(body);
+}
+
 function viewPeople(main) {
   add(main, viewHead("People", "Who comments on your posts and who follows you, one line a person, as each was last read.", []));
   const body = h("div", { class: "pn-people" });
@@ -1055,7 +1063,7 @@ function viewPeople(main) {
   return peopleView(body, M);
 }
 
-const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, people: viewPeople, inbox: viewInbox };
+const VIEW_FNS = { content: viewContent, design: viewDesign, post: viewPost, calendar: viewCalendar, reception: viewReception, playlists: viewPlaylists, people: viewPeople, divoom: viewDivoom, inbox: viewInbox };
 let mainEl = null;
 let channelsEl = null;
 let tabsEls = [];

@@ -8,6 +8,7 @@
 //   #/reception[/<days>]         how the work was received, over 7, 30 or 90 days
 //   #/playlists                  each playlist and custom page, played as the panel plays it
 //   #/people                     who comments and who follows
+//   #/divoom                     your Divoom level, missions and the running contest
 //   #/inbox                      unanswered comments (reads every platform)
 //
 // The phone's copy has no playlists and no people: those addresses open
@@ -15,7 +16,7 @@
 
 import { PHONE } from "./api.js";
 
-export const VIEWS = PHONE ? ["content", "calendar", "reception", "inbox"] : ["content", "calendar", "reception", "playlists", "people", "inbox"];
+export const VIEWS = PHONE ? ["content", "calendar", "reception", "divoom", "inbox"] : ["content", "calendar", "reception", "divoom", "playlists", "people", "inbox"];
 export const RANGES = [7, 30, 90];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -49,6 +50,8 @@ export function parse(hash = location.hash) {
       return { view: "playlists" };
     case "people":
       return { view: "people" };
+    case "divoom":
+      return { view: "divoom" };
     case "inbox":
       return { view: "inbox" };
     default:
@@ -71,6 +74,8 @@ export function href(r) {
       return "#/playlists";
     case "people":
       return "#/people";
+    case "divoom":
+      return "#/divoom";
     case "inbox":
       return "#/inbox";
     default:

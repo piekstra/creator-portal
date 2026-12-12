@@ -13,6 +13,7 @@ import { artImg } from "../../core/art.js";
 import { skinSwitch, themeSwitch, refreshButton, stateBadge, num, readAt, readOldest, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
+import { divoomView } from "../../core/divoom.js";
 import { threadSection, threadLink } from "../../core/thread.js";
 
 // ---- icons: the core set plus Gallery's own ---------------------------------------
@@ -30,6 +31,7 @@ const NAV = [
   ["content", "Content", "grid"],
   ["calendar", "Calendar", "calendar"],
   ["reception", "Reception", "chart"],
+  ["divoom", "Divoom", "star"],
   ["playlists", "Playlists", "list"],
   ["people", "People", "users"],
   ["inbox", "Inbox", "inbox"],
@@ -262,7 +264,7 @@ export function mount(root, ctx) {
       view = null;
       const v = h("div", { class: "g-view", "data-view": t });
       main.replaceChildren(v);
-      view = ({ content, calendar, reception, playlists, people, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
+      view = ({ content, calendar, reception, divoom, playlists, people, inbox })[t](v, isSheet ? baseRoute || { view: t } : r, token) || null;
       window.scrollTo({ top: scroll });
     } else if (!isSheet) {
       view.update(r);
@@ -289,6 +291,15 @@ export function mount(root, ctx) {
     const body = h("div", { class: "g-pl" });
     v.append(body);
     return { leave: playlistsView(body, m) };
+  }
+
+  // ---- Divoom ----------------------------------------------------------------------
+
+  function divoom(v) {
+    v.append(pageHead("Divoom", "Your level, points and today's missions, and the gallery's running contest, as the hourly snapshot last read them."));
+    const body = h("div", { class: "g-dv" });
+    v.append(body);
+    return { leave: divoomView(body) };
   }
 
   // ---- People ----------------------------------------------------------------------

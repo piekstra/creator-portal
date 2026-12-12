@@ -14,6 +14,7 @@ import { artImg } from "../../core/art.js";
 import { skinSwitch, showCurrent, themeSwitch, refreshButton, stateBadge, num, readAt, readOldest, platformTag, linkForm, linkAllButton, replyComposer, historyCharts, toast, dialog, waitingCounts, READ_ONLY } from "../../core/ui.js";
 import { playlistsView } from "../../core/playlists.js";
 import { peopleView } from "../../core/people.js";
+import { divoomView } from "../../core/divoom.js";
 import { threadSection, threadLink } from "../../core/thread.js";
 
 // A platform with nothing yet says when the plan starts it, instead of zeros.
@@ -25,6 +26,7 @@ const VIEWS = [
   ["content", "Content", ICONS.grid],
   ["calendar", "Calendar", ICONS.calendar],
   ["reception", "Reception", ICONS.chart],
+  ["divoom", "Divoom", ICONS.star],
   ["playlists", "Playlists", ICONS.list],
   ["people", "People", ICONS.users],
   ["inbox", "Inbox", ICONS.inbox],
@@ -157,6 +159,7 @@ const TITLES = {
   reception: () => ["Reception", "How posts are received over time"],
   playlists: () => ["Playlists", "What the panel plays, and how each list is received"],
   people: () => ["People", "Who comments and who follows, as last read"],
+  divoom: () => ["Divoom", "Your level, missions and the running contest"],
   inbox: () => ["Inbox", "Comments waiting for an answer"],
 };
 
@@ -1621,13 +1624,19 @@ function playlistsPage(root) {
   return playlistsView(box, M);
 }
 
+function divoomPage(root) {
+  const box = h("div", { class: "pl-wrap" });
+  root.append(box);
+  return divoomView(box);
+}
+
 function peoplePage(root) {
   const box = h("div", { class: "pl-wrap" });
   root.append(box);
   return peopleView(box, M);
 }
 
-const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, people: peoplePage, inbox: inboxView };
+const VIEW_FNS = { content: contentView, calendar: calendarView, reception: receptionView, playlists: playlistsPage, people: peoplePage, divoom: divoomPage, inbox: inboxView };
 
 /** A view may return what to call when it goes away. */
 let leaveView = null;

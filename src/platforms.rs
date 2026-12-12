@@ -371,6 +371,23 @@ impl Cli {
         }
     }
 
+    /// One of `pixoo community`'s own documents (`rewards`, `contest`), read
+    /// fresh and checked for its schema. Only a tool that lists follows has them.
+    pub fn pixoo_doc(&self, command: &str, want: &str) -> Result<Value, Problem> {
+        let what = format!("{} community {command}", self.cfg.program);
+        match self.call(&[command], &[], &[], READ_TIMEOUT) {
+            Outcome::Ok(v) if v.get("schema").and_then(Value::as_str) == Some(want) => Ok(v),
+            Outcome::Ok(v) => Err(Problem::new(
+                "unavailable",
+                format!(
+                    "{what}: schema {}, expected {want}",
+                    v.get("schema").unwrap_or(&Value::Null)
+                ),
+            )),
+            o => Err(Problem::from_outcome(&what, &o)),
+        }
+    }
+
     /// `comments reply`, as a dry run or for real.
     pub fn reply(
         &self,

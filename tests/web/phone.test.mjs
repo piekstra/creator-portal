@@ -111,6 +111,9 @@ test("the copy answers as the portal would, and what it lacks is said", async ()
   assert.deepEqual(await phone.api.history("divoom", "900001"), { platform: "divoom", post: "900001", days: 7, points: [], cut: true });
   assert.equal(phone.api.waiting(), null, "never counted is not 0");
   await assert.rejects(phone.api.reception(30), /not in this copy/);
+  await assert.rejects(phone.api.account(), /not in this copy/, "an older copy has no account");
+  phone.use({ account: { divoom: { rewards: { level: 4 } } } });
+  assert.equal((await phone.api.account()).platforms.divoom.rewards.level, 4);
   for (const k of ["inbox", "thread", "people", "snapshot", "link", "replySend"]) await assert.rejects(phone.api[k](), /on your Mac/);
 });
 

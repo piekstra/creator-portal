@@ -21,11 +21,12 @@ Google.
 | Calendar | Each planned post against what went out: out, planned, due, not out, minutes early or late, and an unlinked post published near the planned time as a suggestion; and each post nothing planned, on the day it went out | your plan's `calendar.yaml` and the store |
 | Reception | Followers per platform (small multiples), totals per platform over time, totals by series, and the median by posting hour, each with a table view | the store only |
 | Inbox | Comments waiting for an answer on every platform, a reply box with the platform tool's dry run, and a community watcher's recent events | each platform's `comments unanswered`, read fresh |
+| Divoom | Your level, points, experience to the next level and today's missions, and the gallery's running contest (its entries and artists, and how an entry is titled) with Divoom's announcements, each with the time it was read | copies the snapshot keeps from `pixoo community rewards` and `contest` |
 | Playlists | Each playlist and custom page in your plan's order, its items' art and newest counts summed (with the oldest reading time), the account's own list as last read (what is missing from it and what it has besides), how big each cut between neighbours is, and a preview that holds each design and fades through dark to the next, with its tune or the playlist's soundtrack | your plan's `playlists.json`, the store, and copies kept by `playlists refresh` |
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
 | People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
 
-A read-only copy of Content, Calendar and Reception can be read on a phone
+A read-only copy of Content, Calendar, Reception and Divoom can be read on a phone
 (On your phone, below).
 
 The page comes in three looks over the same data and the same addresses,
@@ -35,8 +36,8 @@ workspace of sortable tables, sparklines and a command palette (⌘K); and
 **Panel**, each design in a device bezel with its numbers as read-outs.
 Every view has an address (`#/content`, `#/design/<slug>`,
 `#/post/<platform>/<id>`, `#/post/<platform>/<id>/<comment>`,
-`#/calendar/<date>`, `#/reception/<days>`, `#/playlists`, `#/people`,
-`#/inbox`), so a link from one look opens in another. The Inbox reads every
+`#/calendar/<date>`, `#/reception/<days>`, `#/divoom`, `#/playlists`,
+`#/people`, `#/inbox`), so a link from one look opens in another. The Inbox reads every
 platform only when you open it and say so.
 
 A count a platform does not report shows as "—" and is stored as null,
@@ -72,7 +73,8 @@ Divoom history can start before it is updated.
 
 The portal calls `accounts list`, `posts list --limit N`,
 `comments unanswered`, `comments list <post>` and
-`comments reply <post> <comment> <text>`. `meta` lists at most 100 posts at
+`comments reply <post> <comment> <text>`. For Divoom, each snapshot also
+calls `pixoo community rewards` and `contest` (below). `meta` lists at most 100 posts at
 a time, so the portal asks it again, with `--until <day>`, for older ones;
 it cannot read past a day of more than 100. Each tool keeps its own sign-in
 and renews it under its own lock. The portal's lock covers only the
@@ -104,6 +106,15 @@ SQLite database it fills once an hour, and nothing else:
   the log's newest line is two hours old, which means the watcher has
   stopped. A log line never replaces a reading the portal took in the same
   hour.
+- Divoom's snapshot also reads `pixoo community rewards` and `contest`,
+  under the same lock, and keeps the account's level, points, experience,
+  today's missions and the running contest in `account/divoom.json`, named
+  fields only. A part that cannot be read is a warning on the run and keeps
+  its last copy and reading time. A document missing the fields read, and a
+  copy that cannot be written, are warnings too. A copy this build cannot
+  use, such as a newer portal's, is set aside as
+  `account/divoom.set-aside-<time>.json` and not written over. It is read only when the portal reads
+  Divoom itself, not in an hour the watcher's log stands in.
 - One Meta app reads Instagram, Facebook and Threads. When one of them
   answers that Meta has blocked the app, the rest of that run, scheduled or
   not, does not ask the others, and each shows as blocked. It is not a hold:
@@ -303,6 +314,7 @@ and no others.
 | Content, Calendar and Reception, in all three looks, with every number's reading time | Comments, the people who wrote them, and followers |
 | Each post's last seven days by the hour | Its history before that |
 | How many comments waited on each platform when the Inbox was last read, and when that was | The Inbox itself |
+| Divoom: your level, points, experience and today's missions, and the gallery's running contest with Divoom's announcements | |
 | Each design's art at 64 by 64 pixels, when its file is a GIF | Playlists and tunes |
 | | Refresh, links and replies |
 
