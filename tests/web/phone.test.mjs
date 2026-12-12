@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -65,6 +65,23 @@ test("a wrong client ID, or a folder in use, builds nothing", () => {
   assert.throws(() => build(site, CLIENT));
   build(join(tmp, "unset"), "");
   assert.match(text(join(tmp, "unset", "index.html")), /name="google-client" content=""/);
+});
+
+test("a sw.js whose placeholders the build cannot fill builds nothing", () => {
+  for (const [from, to] of [
+    ['["{{SHELL}}"]', '[ "{{SHELL}}" ]'],
+    ['"{{VERSION}}"', '"{{VERSION}}-x"'],
+  ]) {
+    const copy = mkdtempSync(join(tmp, "drift-"));
+    for (const d of ["site", "web"]) cpSync(join(repo, d), join(copy, d), { recursive: true });
+    const sw = join(copy, "site", "sw.js");
+    writeFileSync(sw, text(sw).replace(from, to));
+    assert.throws(
+      () => execFileSync(process.execPath, [join(copy, "site", "build.mjs"), join(copy, "out")], { env: { ...process.env, GOOGLE_WEB_CLIENT_ID: CLIENT }, stdio: "pipe" }),
+      /sw\.js/,
+      to,
+    );
+  }
 });
 
 test("the phone answers for everything the portal's page asks", () => {
@@ -204,6 +221,8 @@ function worker(swFile) {
     };
   };
   const net = { answer: null, asked: [] };
+  // The worker's wait for a slow network passes at once here; a pending answer stands for one that never comes in time.
+  const timers = { setTimeout: (fn, _ms, ...args) => setTimeout(fn, 0, ...args), clearTimeout };
   const self = {
     location: { href: "https://example.invalid/creator-portal/sw.js" },
     addEventListener: (type, fn) => (on[type] = fn),
@@ -221,7 +240,7 @@ function worker(swFile) {
     if (net.answer instanceof Error) throw net.answer;
     return net.answer;
   };
-  const sandbox = { self, caches, fetch, URL, Request, Response, Set, Promise };
+  const sandbox = { self, caches, fetch, URL, Request, Response, Set, Promise, ...timers };
   runInNewContext(readFileSync(swFile, "utf8"), sandbox, { filename: swFile });
   const shell = [...runInNewContext("SHELL", sandbox)];
   const cache = runInNewContext("CACHE", sandbox);
@@ -234,9 +253,11 @@ function worker(swFile) {
     const e = event({ request: new Request(url.split("#")[0], init) });
     Object.defineProperty(e.request, "url", { value: url });
     on.fetch(e);
+    asked.last = e;
     return e.answered ? e.answered : null;
   };
-  return { on, stores, shell, cache, net, event, ask };
+  const asked = {};
+  return { on, stores, shell, cache, net, event, ask, asked };
 }
 
 test("sw.js keeps the page's own files and lets everything else go by", async () => {
@@ -286,6 +307,24 @@ test("sw.js keeps the page's own files and lets everything else go by", async ()
   assert.equal(await w.ask(`${here}phone.css`), `fetched ${here}phone.css`, "with no network, the kept copy");
   kept.delete(`${here}phone.css`);
   await assert.rejects(w.ask(`${here}phone.css`), /offline/, "and with neither, the network's failure");
+
+  const basic = (body) => {
+    const r = new Response(body, { status: 200 });
+    Object.defineProperty(r, "type", { value: "basic" });
+    return r;
+  };
+  let arrive;
+  w.net.answer = new Promise((done) => (arrive = done));
+  assert.equal(await w.ask(`${here}phone.js`), `fetched ${here}phone.js`, "a network that does not answer in time: the kept copy");
+  arrive(basic("late"));
+  await Promise.all(w.asked.last.waits);
+  assert.equal(await kept.get(`${here}phone.js`).text(), "late", "and the late answer is kept for next time");
+
+  kept.delete(`${here}phone.js`);
+  w.net.answer = new Promise((done) => (arrive = done));
+  const waiting = w.ask(`${here}phone.js`);
+  setTimeout(() => arrive(basic("slow but only")), 20);
+  assert.equal(await (await waiting).text(), "slow but only", "with nothing kept, it waits for the network");
 });
 
 test("each build of different files is a new version, so phones fetch it again", () => {

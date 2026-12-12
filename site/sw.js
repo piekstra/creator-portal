@@ -28,30 +28,43 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// The network first, so the page is never older than the site; the kept
-// copy only when the network fails.
+// The network first, so the page is never older than the site. The kept copy
+// answers when the network fails, or when it has not answered in WAIT_MS, as
+// on a weak signal or behind a sign-in page for public Wi-Fi; the network's
+// answer still replaces the kept copy when it comes.
+const WAIT_MS = 4000;
+const SLOW = Symbol("slow");
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const address = request.url.split("#")[0];
   if (request.method !== "GET" || !ADDRESSES.has(address)) return;
+  const network = fetch(request).then(async (answer) => {
+    if (answer.ok && answer.type === "basic") {
+      try {
+        await (await caches.open(CACHE)).put(address, answer.clone());
+      } catch {
+        /* not kept this time: the answer itself is still good */
+      }
+    }
+    return answer;
+  });
+  event.waitUntil(network.catch(() => {}));
   event.respondWith(
     (async () => {
-      let answer;
+      let timer;
+      const slow = new Promise((done) => (timer = setTimeout(done, WAIT_MS, SLOW)));
       try {
-        answer = await fetch(request);
+        const first = await Promise.race([network, slow]);
+        if (first !== SLOW) return first;
       } catch (failure) {
         const kept = await caches.match(address, { cacheName: CACHE });
         if (kept) return kept;
         throw failure;
+      } finally {
+        clearTimeout(timer);
       }
-      if (answer.ok && answer.type === "basic") {
-        try {
-          await (await caches.open(CACHE)).put(address, answer.clone());
-        } catch {
-          /* not kept this time: the answer itself is still good */
-        }
-      }
-      return answer;
+      return (await caches.match(address, { cacheName: CACHE })) ?? network;
     })(),
   );
 });

@@ -320,8 +320,11 @@ the browser's bars. On an iPhone the app keeps its own sign-in, apart from
 Safari's, so it asks for the Google account once more the first time.
 
 It keeps the page's own files, never the copy or anything Google sends, so
-that it opens quickly. With no connection it says so, since the copy is in
-your Drive.
+that it opens quickly, and opens from them when the network has not answered
+within four seconds. With the phone offline, Sign in says there is no
+connection, since the copy is in your Drive. On a connection that is up but
+reaches nothing, such as public Wi-Fi before its own sign-in page, Sign in
+still leaves for Google and ends on the browser's error page.
 
 ### Setting it up
 

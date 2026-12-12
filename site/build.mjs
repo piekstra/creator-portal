@@ -45,10 +45,16 @@ const files = readdirSync(out, { recursive: true, withFileTypes: true })
 const hash = createHash("sha256");
 for (const f of files) hash.update(`${f}\0`).update(readFileSync(join(out, f))).update("\0");
 const sw = join(out, "sw.js");
-writeFileSync(
-  sw,
-  readFileSync(sw, "utf8")
-    .replace('"{{VERSION}}"', JSON.stringify(hash.digest("hex").slice(0, 16)))
-    .replace('["{{SHELL}}"]', JSON.stringify(["./", ...files])),
-);
+let worker = readFileSync(sw, "utf8");
+for (const [mark, value] of [
+  ['"{{VERSION}}"', JSON.stringify(hash.digest("hex").slice(0, 16))],
+  ['["{{SHELL}}"]', JSON.stringify(["./", ...files])],
+]) {
+  // A worker shipped without its list cannot install, and one without its
+  // version never drops old files; neither shows until a phone tries it.
+  if (!worker.includes(mark)) stop(`sw.js has no ${mark} to fill in`);
+  worker = worker.replace(mark, value);
+}
+if (worker.includes("{{")) stop("sw.js still holds a {{placeholder}} the build does not fill");
+writeFileSync(sw, worker);
 console.log(out);
