@@ -242,6 +242,7 @@ export function peopleView(root, m) {
     if (doc.problems?.length) box.append(h("ul", { class: "cp-warn cp-small cp-pl-problems" }, doc.problems.map((x) => h("li", {}, x))));
     for (const p of live) box.append(section(p));
     if (doc.watcher) box.append(followBacks(doc));
+    else if (PHONE) box.append(h("p", { class: "cp-small cp-muted" }, "The community watcher's follow-backs stay on your Mac."));
     if (rest.length) {
       box.append(
         h(

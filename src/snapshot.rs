@@ -407,7 +407,8 @@ fn one(
         Ok((cli, (posts, accounts, warnings)))
     })();
 
-    let r = match read {
+    let mut later = None;
+    let mut r = match read {
         Ok((cli, (posts, accounts, warnings))) => {
             let at = now();
             store.store_posts(&posts, hour, &at)?;
@@ -417,12 +418,13 @@ fn one(
             let mut warnings = warnings;
             if Cli::lists_follows(p) {
                 warnings.extend(crate::account::read(&cli, &data));
-                // What the phone copy carries only when the owner said so.
-                if cfg.phone_people {
-                    warnings.extend(crate::people::snapshot_read(&cli, &posts, &data));
+                // What the phone copy carries only when the owner said so,
+                // read below once this lock is let go.
+                if cfg.phone_people || cfg.phone_messages {
+                    later = Some((cli.clone(), posts.clone()));
                 }
-                if cfg.phone_messages {
-                    warnings.extend(crate::messages::read(&cli, &data));
+                if !cfg.phone_messages {
+                    crate::messages::forget(&data, &p.name);
                 }
             }
             if !opts.scheduled {
@@ -449,6 +451,18 @@ fn one(
             result(&p.name, problem.state, Some(problem.detail))
         }
     };
+    // The phone's people and messages take the platform's lock for each
+    // call, so a reply or a refresh waits for one call at most.
+    drop(_lock);
+    if let Some((cli, posts)) = later {
+        if cfg.phone_people {
+            r.warnings
+                .extend(crate::people::snapshot_read(&cli, &posts, &data));
+        }
+        if cfg.phone_messages {
+            r.warnings.extend(crate::messages::read(&cli, &data));
+        }
+    }
     record(store, &r)?;
     Ok(r)
 }
@@ -845,6 +859,10 @@ esac"#,
         for call in ["followers", "following", "messages", "comments list"] {
             assert!(!said.contains(call), "{call}: {said}");
         }
+        assert!(
+            crate::messages::kept(&data, "divoom").unwrap().is_none(),
+            "the threads do not outlive the switch"
+        );
     }
 
     #[test]

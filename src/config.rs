@@ -456,6 +456,18 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_s_people_and_messages_are_off_until_turned_on() {
+        let mut c = Config::default();
+        assert!(!c.phone_people && !c.phone_messages);
+        c.set("phone_people", "on").unwrap();
+        c.set("phone_messages", "yes").unwrap();
+        assert!(c.phone_people && c.phone_messages);
+        c.set("phone_messages", "off").unwrap();
+        assert!(c.phone_people && !c.phone_messages);
+        assert!(c.set("phone_people", "maybe").is_err());
+    }
+
+    #[test]
     fn alert_blocks_is_on_or_off() {
         let mut c = Config::default();
         c.set("alert_blocks", "on").unwrap();

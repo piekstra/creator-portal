@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::inbox::LOCK_WAIT;
 use crate::kept::{self, Fault};
 use crate::platforms::Cli;
-use crate::runner;
+use crate::runner::{self, PlatformLock};
 use crate::store::now;
 
 pub const SCHEMA: &str = "creator-portal-messages/v1";
@@ -51,11 +52,27 @@ pub fn shape(doc: &Value, at: &str) -> Value {
     })
 }
 
-/// Read the threads with the platform's tool (the caller holds its lock)
-/// and keep them in place of the last copy. A read or write that fails is
-/// one warning, and the last copy stays.
+/// The kept file, when there is one.
+pub fn kept_file(data: &Path, platform: &str) -> Option<PathBuf> {
+    Some(path(data, platform)).filter(|p| p.exists())
+}
+
+/// Delete what is kept: run by each snapshot while `phone_messages` is off,
+/// so the threads do not outlive the switch.
+pub fn forget(data: &Path, platform: &str) {
+    let _ = std::fs::remove_file(path(data, platform));
+}
+
+/// Read the threads with the platform's tool, under its lock, and keep
+/// them in place of the last copy. A read or write that fails is one
+/// warning, and the last copy stays.
 pub fn read(cli: &Cli, data: &Path) -> Vec<String> {
-    let doc = match cli.pixoo_doc("messages", MESSAGES) {
+    let got = match PlatformLock::acquire(data, &cli.cfg.name, LOCK_WAIT) {
+        Ok(Some(_lock)) => cli.pixoo_doc("messages", MESSAGES),
+        Ok(None) => return vec!["messages: another of the portal's calls on this platform is running; the next snapshot reads them".into()],
+        Err(e) => return vec![format!("messages: {e}")],
+    };
+    let doc = match got {
         Ok(v) if v["threads"].is_array() => shape(&v, &now()),
         Ok(_) => {
             return vec!["messages: the document holds no threads; the last copy stays".into()]

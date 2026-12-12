@@ -68,12 +68,15 @@ export const api = {
   /** A post's thread as the Mac last read it, when the copy carries people (phone_people). */
   thread: (platform, post) => (doc.people?.[platform] ? Promise.resolve({ platform, post, thread: doc.people[platform].threads?.[post] || null }) : onTheMac()),
   readThread: onTheMac,
-  /** Who follows and comments, in the shape of the portal's /api/people, when the copy carries them. */
+  /**
+   * Who follows and comments, in the shape of the portal's /api/people, when
+   * the copy carries them. The watcher's follow-backs are left out on
+   * purpose: they stay on the Mac, and the People view says so.
+   */
   people: () =>
     doc.people
       ? Promise.resolve({
           platforms: Object.entries(doc.people).map(([platform, v]) => ({ platform, followers: v.followers || undefined, following: v.following || undefined, comments: v.comments, people: v.people || [] })),
-          follow_backs: [],
           watcher: false,
         })
       : onTheMac(),

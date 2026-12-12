@@ -1094,7 +1094,7 @@ fn people_forget(cli: &Cli, platform: &str, dry_run: bool, force: bool) -> Resul
     let names = |files: &[std::path::PathBuf]| -> Vec<String> {
         files.iter().map(|f| f.display().to_string()).collect()
     };
-    let standing = names(&people::kept_files(&data, platform));
+    let standing = names(&people::forgettable(&data, platform));
     let emit = |deleted: &[String]| {
         output::emit(
             cli.common.json,

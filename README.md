@@ -26,7 +26,9 @@ Google.
 | A post | Its counts and their history, and its whole comment thread: each comment's name, time, likes and replies, yours marked | the store, and the platform tool's `comments list` |
 | People | On each platform, one row a person: who comments (how many, when last, on which posts), who follows you and whom you follow, with a filter for followers you have not followed back; and the community watcher's follow-backs | copies kept by `people refresh` and by opening posts |
 
-A read-only copy of Content, Calendar, Reception and Divoom can be read on a phone
+A read-only copy of Content, Calendar, Reception and Divoom (and, when you turn on
+`phone_people` or `phone_messages`, Divoom's People, comment threads and
+messages) can be read on a phone
 (On your phone, below).
 
 The page comes in three looks over the same data and the same addresses,
@@ -294,7 +296,8 @@ comments beside it.
 
 What was read stays in the data directory until it is read again. Reading
 all of a platform's comments or followers again drops the comments of posts
-the portal no longer has. `people forget <platform>` deletes all of it. A
+the portal no longer has. `people forget <platform>` deletes all of it,
+with the message threads kept for the phone. A
 copy this version cannot use (a newer portal's, or a damaged file) is never
 written over: the next such reading to come through sets it aside under
 another name, and People says where.
@@ -521,7 +524,7 @@ any later ledger or calendar entry for the post outranks it.
 | `comments <platform> <post> [--kept]` | One post's comments, read now and kept; with `--kept`, the copy last read |
 | `people` | The People view's document |
 | `people refresh <platform> [--comments] [--followers]` | Read every post's comments, the follower lists, or both; name at least one (signs in: run it at the screen) |
-| `people forget <platform> [--dry-run \| --force]` | Delete the comments and follower lists kept for a platform |
+| `people forget <platform> [--dry-run \| --force]` | Delete the comments, follower lists and message threads kept for a platform |
 | `inbox [--platform P]` | Comments waiting for an answer, read now |
 | `reply <platform> <post> <comment> <text> [--like] [--dry-run \| --force]` | Reply once |
 | `link <platform> <post> <design>`, `link ... --remove` | Join a post to a design by hand |

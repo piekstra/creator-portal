@@ -23,7 +23,7 @@ why it is built this way; read it first.
 | `src/server.rs` | `serve`: request checks, routes, confirmation tokens |
 | `src/art.rs` | Finding a design's art through the configured path templates |
 | `src/playlists.rs` | Playlists and custom pages joined to posts; the kept copies of the account's lists and the cut sizes; tunes |
-| `src/people.rs` | One post's comments and one platform's follower lists, read when asked and kept; everyone joined across them |
+| `src/people.rs` | One post's comments and one platform's follower lists, read when asked, or by the snapshot with `phone_people` (`snapshot_read`), and kept; everyone joined across them; `phone` shapes them for the phone copy without ids |
 | `src/account.rs` | The account's own standing (`pixoo community rewards` and `contest`), read by the snapshot under the platform's lock and kept, named fields only |
 | `src/messages.rs` | The direct-message threads (`pixoo community messages`), read by the snapshot only with `phone_messages`, kept without user ids |
 | `src/kept.rs` | Copies kept as JSON files in the data directory: tagged with a schema, replaced whole |
